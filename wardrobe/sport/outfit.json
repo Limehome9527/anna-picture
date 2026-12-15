@@ -1,0 +1,29 @@
+{
+  "id": "sport",
+  "name": "運動外套",
+  "idle": "pet_idle.png",
+  "preview": "pet_idle.png",
+  "specials": [
+    {
+      "id": "jog",
+      "image": "jog.png",
+      "line": "跑起來跑起來……好累",
+      "weight": 1,
+      "durationSec": 4
+    },
+    {
+      "id": "drink",
+      "image": "drink.png",
+      "line": "補水補水",
+      "weight": 1,
+      "durationSec": 4
+    },
+    {
+      "id": "wipe_sweat",
+      "image": "wipe_sweat.png",
+      "line": "流汗了，誇我一下",
+      "weight": 1,
+      "durationSec": 4
+    }
+  ]
+}

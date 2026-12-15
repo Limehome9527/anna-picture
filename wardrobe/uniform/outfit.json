@@ -1,0 +1,29 @@
+{
+  "id": "uniform",
+  "name": "制服風外套",
+  "idle": "pet_idle.png",
+  "preview": "pet_idle.png",
+  "specials": [
+    {
+      "id": "backpack_wave",
+      "image": "backpack_wave.png",
+      "line": "我出門了，萊姆",
+      "weight": 1,
+      "durationSec": 4
+    },
+    {
+      "id": "folder",
+      "image": "folder.png",
+      "line": "資料整理好了",
+      "weight": 1,
+      "durationSec": 4
+    },
+    {
+      "id": "umbrella",
+      "image": "umbrella.png",
+      "line": "下雨了，傘分你一半",
+      "weight": 1,
+      "durationSec": 4
+    }
+  ]
+}

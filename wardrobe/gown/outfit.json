@@ -1,0 +1,71 @@
+{
+  "id": "gown",
+  "name": "深紅禮服",
+  "idle": "idle.png",
+  "preview": "idle.png",
+  "specials": [
+    {
+      "id": "wine_toast",
+      "image": "wine_toast.png",
+      "line": "敬萊姆，乾杯",
+      "weight": 1,
+      "durationSec": 4
+    },
+    {
+      "id": "curtsy",
+      "image": "curtsy.png",
+      "line": "失禮了……",
+      "weight": 1,
+      "durationSec": 4
+    },
+    {
+      "id": "twirl",
+      "image": "twirl.png",
+      "line": "裙子轉起來了，好害羞",
+      "weight": 1,
+      "durationSec": 4
+    }
+  ],
+  "common": [
+    {
+      "id": "yawn",
+      "name": "打哈欠",
+      "image": "yawn.png",
+      "line": "哈啊……好睏",
+      "weight": 1,
+      "durationSec": 4
+    },
+    {
+      "id": "stretch",
+      "name": "伸懶腰",
+      "image": "stretch.png",
+      "line": "嗯～伸個懶腰",
+      "weight": 1,
+      "durationSec": 4
+    },
+    {
+      "id": "wave",
+      "name": "揮手",
+      "image": "wave.png",
+      "line": "萊姆，這裡這裡",
+      "weight": 1,
+      "durationSec": 4
+    },
+    {
+      "id": "shy_cover",
+      "name": "害羞摀臉",
+      "image": "shy_cover.png",
+      "line": "別、別一直看我啦",
+      "weight": 1,
+      "durationSec": 4
+    },
+    {
+      "id": "peeking",
+      "name": "趴著看",
+      "image": "peeking.png",
+      "line": "我在看你操作喔",
+      "weight": 1,
+      "durationSec": 4
+    }
+  ]
+}

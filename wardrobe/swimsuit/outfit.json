@@ -1,0 +1,33 @@
+{
+  "id": "swimsuit",
+  "name": "泳裝",
+  "idle": "pet_idle.png",
+  "preview": "pet_idle.png",
+  "specials": [
+    {
+      "id": "water_gun",
+      "image": "water_gun.png",
+      "line": "看招，萊姆",
+      "weight": 1,
+      "durationSec": 4,
+      "frames": [
+        "water_gun.png",
+        "water_gun_spray.png"
+      ]
+    },
+    {
+      "id": "swim_ring",
+      "image": "swim_ring.png",
+      "line": "泳圈抱好，不會沉",
+      "weight": 1,
+      "durationSec": 4
+    },
+    {
+      "id": "ice_pop",
+      "image": "ice_pop.png",
+      "line": "冰冰的，分你一口",
+      "weight": 1,
+      "durationSec": 4
+    }
+  ]
+}

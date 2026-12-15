@@ -1,0 +1,29 @@
+{
+  "id": "pajamas",
+  "name": "睡衣",
+  "idle": "pet_idle.png",
+  "preview": "pet_idle.png",
+  "specials": [
+    {
+      "id": "hug_pillow",
+      "image": "hug_pillow.png",
+      "line": "枕頭借我抱一下……",
+      "weight": 1,
+      "durationSec": 4
+    },
+    {
+      "id": "yawn_rub",
+      "image": "yawn_rub.png",
+      "line": "好睏……再睡五分鐘",
+      "weight": 1,
+      "durationSec": 4
+    },
+    {
+      "id": "hug_bear",
+      "image": "hug_bear.png",
+      "line": "小熊也要一起睡",
+      "weight": 1,
+      "durationSec": 4
+    }
+  ]
+}

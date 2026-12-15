@@ -1,0 +1,29 @@
+{
+  "id": "apron",
+  "name": "圍裙洋裝",
+  "idle": "pet_idle.png",
+  "preview": "pet_idle.png",
+  "specials": [
+    {
+      "id": "cake_tray",
+      "image": "cake_tray.png",
+      "line": "蛋糕烤好了",
+      "weight": 1,
+      "durationSec": 4
+    },
+    {
+      "id": "stir_bowl",
+      "image": "stir_bowl.png",
+      "line": "攪一攪，馬上好",
+      "weight": 1,
+      "durationSec": 4
+    },
+    {
+      "id": "taste",
+      "image": "taste.png",
+      "line": "味道剛好……吧",
+      "weight": 1,
+      "durationSec": 4
+    }
+  ]
+}

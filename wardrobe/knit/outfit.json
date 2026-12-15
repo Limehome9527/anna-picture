@@ -1,0 +1,29 @@
+{
+  "id": "knit",
+  "name": "針織洋裝",
+  "idle": "pet_idle.png",
+  "preview": "pet_idle.png",
+  "specials": [
+    {
+      "id": "book",
+      "image": "book.png",
+      "line": "這本很好看……",
+      "weight": 1,
+      "durationSec": 4
+    },
+    {
+      "id": "hot_tea",
+      "image": "hot_tea.png",
+      "line": "熱茶暖暖的",
+      "weight": 1,
+      "durationSec": 4
+    },
+    {
+      "id": "scarf",
+      "image": "scarf.png",
+      "line": "好冷，躲一下",
+      "weight": 1,
+      "durationSec": 4
+    }
+  ]
+}

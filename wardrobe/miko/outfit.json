@@ -1,0 +1,29 @@
+{
+  "id": "miko",
+  "name": "巫女服",
+  "idle": "pet_idle.png",
+  "preview": "pet_idle.png",
+  "specials": [
+    {
+      "id": "sweep",
+      "image": "sweep.png",
+      "line": "神社掃乾淨了",
+      "weight": 1,
+      "durationSec": 4
+    },
+    {
+      "id": "bell",
+      "image": "bell.png",
+      "line": "鈴鈴鈴，保佑萊姆",
+      "weight": 1,
+      "durationSec": 4
+    },
+    {
+      "id": "fortune",
+      "image": "fortune.png",
+      "line": "抽到大吉了……吧",
+      "weight": 1,
+      "durationSec": 4
+    }
+  ]
+}

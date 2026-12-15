@@ -1,0 +1,29 @@
+{
+  "id": "christmas",
+  "name": "聖誕裝",
+  "idle": "pet_idle.png",
+  "preview": "pet_idle.png",
+  "specials": [
+    {
+      "id": "gift",
+      "image": "gift.png",
+      "line": "禮物給你，萊姆",
+      "weight": 1,
+      "durationSec": 4
+    },
+    {
+      "id": "ornament",
+      "image": "ornament.png",
+      "line": "掛這裡好看嗎",
+      "weight": 1,
+      "durationSec": 4
+    },
+    {
+      "id": "snowball",
+      "image": "snowball.png",
+      "line": "好冰……給你",
+      "weight": 1,
+      "durationSec": 4
+    }
+  ]
+}

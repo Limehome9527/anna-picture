@@ -1,0 +1,39 @@
+{
+  "id": "maid",
+  "name": "女僕裝",
+  "idle": "idle.png",
+  "preview": "idle.png",
+  "specials": [
+    {
+      "id": "tray_bow",
+      "image": "tray_bow.png",
+      "line": "主人，茶泡好了……",
+      "weight": 1,
+      "durationSec": 4
+    },
+    {
+      "id": "sweep",
+      "image": "sweep.png",
+      "line": "掃乾淨了，誇我一下嘛",
+      "weight": 1,
+      "durationSec": 4
+    },
+    {
+      "id": "heart_hands",
+      "image": "heart_hands.png",
+      "line": "歡迎回家，萊姆",
+      "weight": 1,
+      "durationSec": 4
+    }
+  ],
+  "common": [
+    {
+      "id": "peeking",
+      "name": "趴著看",
+      "image": "peeking.png",
+      "line": "我在看你操作喔",
+      "weight": 1,
+      "durationSec": 4
+    }
+  ]
+}

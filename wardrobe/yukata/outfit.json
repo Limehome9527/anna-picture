@@ -1,0 +1,71 @@
+{
+  "id": "yukata",
+  "name": "浴衣",
+  "idle": "idle.png",
+  "preview": "idle.png",
+  "specials": [
+    {
+      "id": "fan",
+      "image": "fan.png",
+      "line": "好熱……搧一下",
+      "weight": 1,
+      "durationSec": 4
+    },
+    {
+      "id": "goldfish",
+      "image": "goldfish.png",
+      "line": "撈到了！欸，破了……",
+      "weight": 1,
+      "durationSec": 4
+    },
+    {
+      "id": "candy_apple",
+      "image": "candy_apple.png",
+      "line": "甜甜的，分你一口",
+      "weight": 1,
+      "durationSec": 4
+    }
+  ],
+  "common": [
+    {
+      "id": "yawn",
+      "name": "打哈欠",
+      "image": "yawn.png",
+      "line": "哈啊……好睏",
+      "weight": 1,
+      "durationSec": 4
+    },
+    {
+      "id": "stretch",
+      "name": "伸懶腰",
+      "image": "stretch.png",
+      "line": "嗯～伸個懶腰",
+      "weight": 1,
+      "durationSec": 4
+    },
+    {
+      "id": "wave",
+      "name": "揮手",
+      "image": "wave.png",
+      "line": "萊姆，這裡這裡",
+      "weight": 1,
+      "durationSec": 4
+    },
+    {
+      "id": "shy_cover",
+      "name": "害羞摀臉",
+      "image": "shy_cover.png",
+      "line": "別、別一直看我啦",
+      "weight": 1,
+      "durationSec": 4
+    },
+    {
+      "id": "peeking",
+      "name": "趴著看",
+      "image": "peeking.png",
+      "line": "我在看你操作喔",
+      "weight": 1,
+      "durationSec": 4
+    }
+  ]
+}

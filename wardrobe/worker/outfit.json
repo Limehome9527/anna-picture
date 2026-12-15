@@ -1,0 +1,71 @@
+{
+  "id": "worker",
+  "name": "粗工裝",
+  "idle": "idle.png",
+  "preview": "idle.png",
+  "specials": [
+    {
+      "id": "hammer",
+      "image": "hammer.png",
+      "line": "大錘來了！敲敲敲，搬磚杏奈上工",
+      "weight": 1,
+      "durationSec": 4
+    },
+    {
+      "id": "carry_lumber",
+      "image": "carry_lumber.png",
+      "line": "好重……但是我可以",
+      "weight": 1,
+      "durationSec": 4
+    },
+    {
+      "id": "wipe_sweat",
+      "image": "wipe_sweat.png",
+      "line": "休息一下，喝口水",
+      "weight": 1,
+      "durationSec": 4
+    }
+  ],
+  "common": [
+    {
+      "id": "yawn",
+      "name": "打哈欠",
+      "image": "yawn.png",
+      "line": "哈啊……好睏",
+      "weight": 1,
+      "durationSec": 4
+    },
+    {
+      "id": "stretch",
+      "name": "伸懶腰",
+      "image": "stretch.png",
+      "line": "嗯～伸個懶腰",
+      "weight": 1,
+      "durationSec": 4
+    },
+    {
+      "id": "wave",
+      "name": "揮手",
+      "image": "wave.png",
+      "line": "萊姆，這裡這裡",
+      "weight": 1,
+      "durationSec": 4
+    },
+    {
+      "id": "shy_cover",
+      "name": "害羞摀臉",
+      "image": "shy_cover.png",
+      "line": "別、別一直看我啦",
+      "weight": 1,
+      "durationSec": 4
+    },
+    {
+      "id": "peeking",
+      "name": "趴著看",
+      "image": "peeking.png",
+      "line": "我在看你操作喔",
+      "weight": 1,
+      "durationSec": 4
+    }
+  ]
+}
