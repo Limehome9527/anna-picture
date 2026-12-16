@@ -29,6 +29,8 @@ data class OutfitInfo(
 
 data class DialogueLine(val text: String, val sticker: String?)
 
+data class StickerInfo(val id: String, val displayName: String)
+
 data class CharacterInfo(val name: String, val species: String, val personality: List<String>)
 
 /**
@@ -234,6 +236,52 @@ class AssetRepository(private val context: Context) {
     fun deleteImportedFile(file: File): Boolean { val r = file.delete(); clearCache(); return r }
 
     // ---------- 表情包 ----------
+    // 選單掃描式（v1.0.7）：不寫死清單。掃 assets/stickers/、stickers/loose/、
+    // stickers/packs/*.zip 內的 sticker_<id>.png（也接受 <id>.png），檔名即 id。
+    // 中文顯示名可選：任一來源的 stickers.json（{"<id>":"顯示名"}，外部優先），
+    // 沒有對照就顯示 id 本身。換/加表情只需放圖（+可選改 stickers.json），不改程式。
+
+    fun listStickers(): List<StickerInfo> {
+        ensureDirs()
+        val ids = linkedSetOf<String>()
+        fun addFileName(name: String) {
+            val base = name.substringAfterLast('/')
+            if (!base.endsWith(".png", true)) return
+            val id = base.dropLast(4).removePrefix("sticker_")
+            if (id.isNotEmpty()) ids.add(id)
+        }
+        assetList("stickers").forEach { addFileName(it) }
+        stickersLooseDir.listFiles { f -> f.isFile }?.forEach { addFileName(it.name) }
+        stickersPacksDir.listFiles { f -> f.isFile && f.extension.equals("zip", true) }
+            ?.sortedBy { it.name }?.forEach { pack -> zipEntryNames(pack).forEach { addFileName(it) } }
+        val names = stickerDisplayNames()
+        // 已知順序（stickers.json 內建表順序）在前，新表情依 id 排序在後
+        val order = names.keys.toList()
+        val sorted = ids.sortedWith(compareBy({ order.indexOf(it).let { i -> if (i < 0) Int.MAX_VALUE else i } }, { it }))
+        return sorted.map { StickerInfo(it, names[it] ?: it) }
+    }
+
+    /** 顯示名對照：內建 assets/stickers/stickers.json < 散檔 < zip 包（後者覆蓋）。 */
+    private fun stickerDisplayNames(): Map<String, String> {
+        val out = linkedMapOf<String, String>()
+        fun merge(text: String?) {
+            if (text.isNullOrBlank()) return
+            try {
+                val o = JSONObject(text)
+                val keys = o.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val v = o.optString(k, "")
+                    if (v.isNotEmpty()) out[k] = v
+                }
+            } catch (_: Exception) { /* 壞掉的對照表跳過，顯示 id */ }
+        }
+        merge(readAssetText("stickers/stickers.json"))
+        merge(readExternalText(File(stickersLooseDir, "stickers.json")))
+        stickersPacksDir.listFiles { f -> f.isFile && f.extension.equals("zip", true) }
+            ?.sortedBy { it.name }?.forEach { merge(readZipEntryText(it, "stickers.json")) }
+        return out
+    }
 
     fun loadSticker(name: String): Bitmap? {
         val fileName = "sticker_$name.png"
@@ -252,6 +300,16 @@ class AssetRepository(private val context: Context) {
             if (loose.isFile) bmp = decodeFile(loose)
         }
         if (bmp == null) bmp = readAssetBytes("stickers/$fileName")?.let { decode(it) }
+        if (bmp == null) { // 相容無 sticker_ 前綴的 <id>.png
+            val plain = "$name.png"
+            for (pack in packs) {
+                val bytes = readZipEntryBytes(pack, plain)
+                if (bytes != null) { bmp = decode(bytes); break }
+            }
+            if (bmp == null) File(stickersLooseDir, plain).takeIf { it.isFile }
+                ?.let { bmp = decodeFile(it) }
+            if (bmp == null) bmp = readAssetBytes("stickers/$plain")?.let { decode(it) }
+        }
         if (bmp != null) bitmapCache.put(key, bmp)
         return bmp
     }

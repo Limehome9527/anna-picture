@@ -17,29 +17,59 @@ import android.service.notification.StatusBarNotification
 class AnnaNotificationListener : NotificationListenerService() {
 
     private var lastKey: String? = null
+    private var lastText: String? = null
     private var lastPostedAt: Long = 0L
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         if (sbn == null) return
-        if (!PetService.isRunning) return // 桌寵沒在跑就不拉起
         val prefs = Prefs.of(this)
         if (!Prefs.notifyLinkEnabled(prefs)) return
-        val source = Prefs.notifySourcePackage(prefs)
-        if (source.isEmpty()) return
+        var source = Prefs.notifySourcePackage(prefs)
+        if (source.isEmpty()) {
+            // 來源未設定時自動找 Muse（與設定頁相同邏輯），找到就存起來
+            val muse = packageManager.queryIntentActivities(
+                Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
+                .firstOrNull { it.loadLabel(packageManager).toString()
+                    .contains("Muse", ignoreCase = true) }
+            if (muse == null) return
+            source = muse.activityInfo.packageName
+            Prefs.setNotifySourcePackage(prefs, source)
+        }
         // 不是指定來源：連內容都不讀，直接丟棄
         if (sbn.packageName != source) return
 
         // 防吵：同一則通知更新（同 key）不重複跳；
         // 短時間多則只顯示最新一則（PetService 端直接取代目前對話框，不排隊）。
-        val now = System.currentTimeMillis()
-        if (sbn.key == lastKey && now - lastPostedAt < 10_000L) return
-        lastKey = sbn.key
-        lastPostedAt = now
-
         val extras = sbn.notification.extras
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
-        val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
+        // Muse 等 App 常把內容放在 BIG_TEXT / TEXT_LINES / MessagingStyle，只讀 EXTRA_TEXT 會漏
+        var text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
+        if (text.isEmpty()) text = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()?.trim().orEmpty()
+        if (text.isEmpty()) {
+            @Suppress("DEPRECATION")
+            val lines = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
+            text = lines?.lastOrNull()?.toString()?.trim().orEmpty()
+        }
+        if (text.isEmpty()) {
+            try {
+                @Suppress("DEPRECATION")
+                val arr = extras.getParcelableArray(Notification.EXTRA_MESSAGES)
+                val last = arr?.lastOrNull() as? android.os.Bundle
+                text = last?.getCharSequence("text")?.toString()?.trim().orEmpty()
+            } catch (_: Exception) { }
+        }
+        if (text.isEmpty()) text = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()?.trim().orEmpty()
         if (title.isEmpty() && text.isEmpty()) return
+        // 群組摘要且無內文不跳，避免空框
+        if (text.isEmpty() &&
+            (sbn.notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
+
+        val now = System.currentTimeMillis()
+        val dedupeKey = title + "|" + text
+        if (sbn.key == lastKey && dedupeKey == lastText && now - lastPostedAt < 10_000L) return
+        lastKey = sbn.key
+        lastText = dedupeKey
+        lastPostedAt = now
 
         val intent = Intent(this, PetService::class.java).apply {
             action = PetService.ACTION_NOTIFICATION
@@ -51,10 +81,18 @@ class AnnaNotificationListener : NotificationListenerService() {
                 putExtra(PetService.EXTRA_NOTIF_PENDING_INTENT, it)
             }
         }
+        // 同 process 直達 PetService（背景 startService 在 Android 12+ 會被擋，這是收不到主因）
+        val handler = PetService.notificationHandler
+        if (handler != null) {
+            handler(title.take(80), text.take(200), sbn.packageName,
+                sbn.notification.contentIntent)
+            return
+        }
+        // 桌寵沒在跑：用 startForegroundService 拉起（通知監聽器屬豁免情境，失敗就放棄）
         try {
-            startService(intent)
+            startForegroundService(intent)
         } catch (_: Exception) {
-            // 桌寵服務未啟動時不強行拉起，避免背景啟動限制與打擾
+            try { startService(intent) } catch (_: Exception) { }
         }
     }
 

@@ -41,7 +41,7 @@ tools/make_placeholders.py   假素材產生器（真素材到位後可刪）
 | 素材 | 內建位置（覆蓋同名檔） | 規格 |
 |---|---|---|
 | 動作圖 ×9 | `app/src/main/assets/outfits/default/pet_{idle,walk,sit,stretch,sleep,drag,shy,happy,watch}.png` | 透明 PNG 512×768，角色置中、腳底貼齊圖片底部 |
-| 表情包 ×30 | `app/src/main/assets/stickers/sticker_<name>.png` | 透明 PNG 512×512，名稱清單見規格書 |
+| 表情包（掃描式） | `app/src/main/assets/stickers/sticker_<id>.png` | 透明 PNG 建議 512×512，檔名即 id；選單自動掃描，中文名可選 `stickers.json`，見下方表情包節 |
 | 台詞庫 | `app/src/main/assets/dialogue/default.json` | 情境格式見規格書 |
 | 角色身分 | `app/src/main/assets/character.json` | name/species/personality |
 | App icon | 已用定案圖 `app_icon.png`（`res/drawable/ic_launcher_foreground.png` + 各密度 mipmap） | 不要放大/偏移人物；底色 #FFE4EC 已對齊 |
@@ -69,6 +69,40 @@ import/                      放 zip/json 後在設定頁按「掃描匯入」�
 設定頁也提供 SAF 匯入入口：匯入對話（.json）、服裝包（.zip）、表情包（.zip）。
 zip 內只允許 .png/.json，單檔上限 50MB，含 `../` 的條目直接拒絕。
 服裝 zip 內部結構：根目錄直接放動作圖與 outfit.json；多包一層資料夾程式會自動攤平。
+
+## 表情包規格（選單掃描式，v1.0.7 起）
+
+設定頁「通知表情包」選單**不寫死清單**，由 `AssetRepository.listStickers()` 掃描產生：
+內建 `assets/stickers/`、外部 `stickers/loose/`、`stickers/packs/*.zip` 內的
+`sticker_<id>.png`（也接受無前綴 `<id>.png`）聯集，同 id 只出現一次，
+載入優先序 zip 包 > 散檔 > 內建。檔名即 id（小寫英文/數字/連字號），
+台詞與特典的 `sticker` 欄位、通知表情設定存的都是 id。
+
+- 圖片：透明 PNG，建議 512×512 正方形（對話框內縮小顯示，非正方形等比縮放）。
+- 中文顯示名可選：同層放 `stickers.json`，格式 `{"<id>": "顯示名"}`；
+  優先序 zip 包 > 散檔 > 內建（內建已附現有 30 組中文名）。
+  沒有對照就顯示 id 本身；對照表壞掉跳過不崩潰。
+- 排序：`stickers.json` 表內順序在前，新 id 字母序在後。
+- 自己改版加表情：放 `sticker_<id>.png` 進內建或外部目錄（或匯入 zip），
+  想顯示中文名在 `stickers.json` 加一行即可，**不用改 Kotlin、不需改版**。
+
+## 紙娃娃素體規格（摘要，詳細見規格書與 repo `paper-doll-spec.md` v1.6）
+
+素體只定一次（臉/髮型/身形不再重生），衣服是部件組，換裝只換部件；動態交程式、表情獨立一層。
+站姿部件 768×1152 透明 PNG、同座標不裁邊、交界重疊 20–40px；正面站姿雙手垂放雙腳併攏。
+素體部件（`assets/base/` 內建專用）：`body/head/hair_back/hair_front/arm_l/arm_r/leg_l/leg_r/base_whole.png`，
+表情層 `face_normal/happy/shy/surprised/sleepy/angry/sad/wink/closed.png`（只含五官、不可烤進頭髮；
+眨眼切 `face_closed` 120–140ms，左眼不可藏前髮層）。部件不可混別層碎片，交付前做旋轉測試。
+衣服每套：`outfit_torso/arm_l/arm_r/leg_l/leg_r/accessory_<name>.png`＋`pet_idle.png` 預覽＋該套 `rig.json`，
+在素體模板上同姿勢出圖切出。z-order：accessory(back)→hair_back→arm_r→leg_r→leg_l→body→outfit_torso
+→accessory(front 圍裙)→arm_l→head→face→hair_front→accessory(front 頭飾/領子)。
+姿勢模板整身圖不拆四肢：`pose_sleep/pose_prone`（1152×768）、`pose_sit`（768×1152）必備，
+`pose_tray/pose_sweep/pose_heart` 可選缺圖跳過；idle/walk/shy/happy/drag/stretch 共用站姿部件。
+rig.json 分素體/衣服兩份，`{"canvas":[768,1152],"parts":{"<部件>":{"pivot":[x,y]}}}`，
+素體定稿 pivot：body[384,600]、head/hair/face 脖子[384,365]、arm 肩[272,400]/[496,400]、leg 髖[345,680]/[423,680]。
+掃描規則：衣櫥掃 outfits 內建/散檔/zip 聯集（有 rig.json 走紙娃娃、只有 pet_*.png 照舊顯示，兩者並存），
+表情層掃 `face_*.png`、表情包掃 `sticker_<id>.png`（見上節）；新增只放檔案不改程式。
+現行定稿素材在 repo `paper-doll/base/` 與 `paper-doll/outfits/maid/`，衣櫥目前只放素體（預設）＋女僕裝。
 
 ## 本體通知連動（素材方整合時要做的事）
 

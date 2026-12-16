@@ -59,6 +59,10 @@ class PetService : Service() {
         var isRunning: Boolean = false
             private set
 
+        // 同 process 直達：通知監聽器直接呼叫，避免背景 startService 被系統擋下（v1.0.6 修通知收不到）
+        @Volatile
+        var notificationHandler: ((String, String, String, PendingIntent?) -> Unit)? = null
+
         private const val CHANNEL_ID = "pet_foreground"
         private const val NOTIFICATION_ID = 1001
     }
@@ -112,6 +116,9 @@ class PetService : Service() {
     override fun onCreate() {
         super.onCreate()
         isRunning = true
+        notificationHandler = { title, text, pkg, pending ->
+            handler.post { showNotificationBubble(title, text, pkg, pending) }
+        }
         repo = AssetRepository(this)
         repo.ensureDirs()
         wm = getSystemService(WindowManager::class.java)
@@ -154,6 +161,7 @@ class PetService : Service() {
 
     override fun onDestroy() {
         isRunning = false
+        notificationHandler = null
         handler.removeCallbacksAndMessages(null)
         detachView()
         super.onDestroy()
@@ -231,12 +239,9 @@ class PetService : Service() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             visibility = View.GONE
-            background = GradientDrawable().apply {
-                setColor(0xF2FFFFFF.toInt())
-                cornerRadius = dp(16).toFloat()
-                setStroke(dp(1), 0xFFE8B7CC.toInt())
-            }
-            setPadding(dp(10), dp(8), dp(12), dp(8))
+            // 粉嫩手繪風底圖（程式繪製、可任意拉伸；萊姆手繪原圖未找到，拿到後可換九宮格圖）
+            background = HandDrawnBubbleDrawable(dp(2).toFloat())
+            setPadding(dp(14), dp(11), dp(16), dp(11))
             setOnClickListener { onBubbleClicked() }
         }
         bubbleSticker = ImageView(this).apply {
@@ -261,10 +266,10 @@ class PetService : Service() {
 
         bubbleTail = object : android.view.View(this) {
             private val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-                color = 0xF2FFFFFF.toInt(); style = android.graphics.Paint.Style.FILL
+                color = 0xFFFFFBF5.toInt(); style = android.graphics.Paint.Style.FILL
             }
             private val stroke = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-                color = 0xFFE8B7CC.toInt(); style = android.graphics.Paint.Style.STROKE
+                color = 0xFFF2A7C3.toInt(); style = android.graphics.Paint.Style.STROKE
                 strokeWidth = dp(1).toFloat()
             }
             override fun onDraw(canvas: android.graphics.Canvas) {
@@ -354,7 +359,7 @@ class PetService : Service() {
             bubbleH = bubbleBox.measuredHeight + dp(2)
         }
         val newW = maxOf(petW, bubbleW)
-        val bubbleOverlap = if (bubbleVisible) petH / 6 else 0 // 對話框下移，距離減半
+        val bubbleOverlap = if (bubbleVisible) petH / 3 else 0 // 對話框貼近頭頂（v1.0.6：1/6 被素材透明邊吃掉，改 1/3）
         val newH = petH + bubbleH - bubbleOverlap
 
         val petLeft = params.x + (params.width - petW) / 2
@@ -802,6 +807,8 @@ class PetService : Service() {
             marginEnd = if (onLeft) 0 else dp(28)
         }
         bubbleBox.visibility = View.VISIBLE
+        bubbleBox.requestLayout()
+        root.requestLayout()
         updateLayout()
         handler.removeCallbacks(hideBubbleRunnable)
         handler.postDelayed(hideBubbleRunnable, seconds * 1000L)
@@ -834,16 +841,24 @@ class PetService : Service() {
     }
 
     private fun showNotificationBubble(intent: Intent) {
+        @Suppress("DEPRECATION")
+        showNotificationBubble(
+            intent.getStringExtra(EXTRA_NOTIF_TITLE).orEmpty(),
+            intent.getStringExtra(EXTRA_NOTIF_TEXT).orEmpty(),
+            intent.getStringExtra(EXTRA_NOTIF_PACKAGE).orEmpty(),
+            intent.getParcelableExtra(EXTRA_NOTIF_PENDING_INTENT)
+        )
+    }
+
+    private fun showNotificationBubble(title: String, text: String, pkg: String, pending: PendingIntent?) {
+        if (!viewAttached) attachView()
         if (!viewAttached) return
-        val title = intent.getStringExtra(EXTRA_NOTIF_TITLE).orEmpty()
-        val text = intent.getStringExtra(EXTRA_NOTIF_TEXT).orEmpty()
         val display = listOf(title, text).filter { it.isNotEmpty() }.joinToString("\n")
         if (display.isEmpty()) return
         // 短時間多則通知：直接取代目前對話框，只顯示最新一則，不排隊
         showBubble(display, Prefs.notifySticker(prefs), Prefs.notifyShowSeconds(prefs))
-        @Suppress("DEPRECATION")
-        bubblePendingIntent = intent.getParcelableExtra(EXTRA_NOTIF_PENDING_INTENT)
-        bubblePackage = intent.getStringExtra(EXTRA_NOTIF_PACKAGE)
+        bubblePendingIntent = pending
+        bubblePackage = pkg.ifEmpty { null }
         setActionImage("pet_happy.png")
         actionUntil = System.currentTimeMillis() + 2000
         handler.postDelayed({
@@ -852,4 +867,51 @@ class PetService : Service() {
             ) setActionImage("pet_idle.png")
         }, 2100)
     }
+}
+
+/** 粉嫩手繪風對話框底圖：奶油底、粉色微抖描邊、小愛心與星星裝飾，任意尺寸拉伸不糊。 */
+class HandDrawnBubbleDrawable(private val strokeW: Float) : android.graphics.drawable.Drawable() {
+    private val fill = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFFFFFBF5.toInt(); style = android.graphics.Paint.Style.FILL }
+    private val stroke = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFFF2A7C3.toInt(); style = android.graphics.Paint.Style.STROKE
+        strokeWidth = strokeW; strokeCap = android.graphics.Paint.Cap.ROUND
+        strokeJoin = android.graphics.Paint.Join.ROUND }
+    private val deco = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFFF7C6D9.toInt(); style = android.graphics.Paint.Style.FILL }
+
+    override fun draw(canvas: android.graphics.Canvas) {
+        val b = bounds
+        val inset = strokeW
+        val r = minOf(b.height() * 0.42f, 44f)
+        // 微抖手繪感：兩次描邊略錯位
+        val rect = android.graphics.RectF(b.left + inset, b.top + inset,
+            b.right - inset, b.bottom - inset)
+        canvas.drawRoundRect(rect, r, r, fill)
+        canvas.drawRoundRect(rect, r, r, stroke)
+        val rect2 = android.graphics.RectF(rect.left + 1.5f, rect.top + 1f,
+            rect.right - 1f, rect.bottom - 1.5f)
+        stroke.alpha = 90
+        canvas.drawRoundRect(rect2, r, r, stroke)
+        stroke.alpha = 255
+        // 角落小愛心
+        drawHeart(canvas, b.right - r * 0.55f, b.top + r * 0.5f, r * 0.22f)
+        drawHeart(canvas, b.left + r * 0.45f, b.bottom - r * 0.42f, r * 0.16f)
+    }
+
+    private fun drawHeart(canvas: android.graphics.Canvas, cx: Float, cy: Float, s: Float) {
+        val path = android.graphics.Path().apply {
+            moveTo(cx, cy + s)
+            cubicTo(cx - s * 1.6f, cy - s * 0.2f, cx - s * 0.7f, cy - s * 1.3f, cx, cy - s * 0.35f)
+            cubicTo(cx + s * 0.7f, cy - s * 1.3f, cx + s * 1.6f, cy - s * 0.2f, cx, cy + s)
+            close()
+        }
+        canvas.drawPath(path, deco)
+    }
+
+    override fun setAlpha(alpha: Int) { fill.alpha = alpha; stroke.alpha = alpha; deco.alpha = alpha }
+    override fun setColorFilter(cf: android.graphics.ColorFilter?) {
+        fill.colorFilter = cf; stroke.colorFilter = cf; deco.colorFilter = cf }
+    @Deprecated("Deprecated in Java")
+    override fun getOpacity(): Int = android.graphics.PixelFormat.TRANSLUCENT
 }

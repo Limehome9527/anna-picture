@@ -301,14 +301,19 @@ class MainActivity : Activity() {
                 Prefs.setNotifyLinkEnabled(prefs, it) })
             notifySourceButton = button(notifySourceLabel()) { showAppPicker() }
             addView(notifySourceButton)
-            addView(TextView(this@MainActivity).apply {
-                text = "通知表情包名稱"; textSize = 16f; setPadding(0, dp(8), 0, dp(2))
-            })
-            val stickerEdit = EditText(this@MainActivity).apply {
-                hint = "通知表情包名稱（預設 excited）"; textSize = 16f
-                setText(Prefs.notifySticker(prefs)); setSingleLine(true)
+            // 表情選單掃描式：assets/散檔/zip 有什麼圖就列什麼，不寫死（見規格書表情包節）
+            val stickerNames = repo.listStickers().map { it.id to it.displayName }
+            if (stickerNames.isEmpty()) {
+                addView(TextView(this@MainActivity).apply {
+                    text = "通知表情包：（尚無表情圖）"; textSize = 16f
+                })
+            } else {
+                val stickerIdx = stickerNames.indexOfFirst { it.first == Prefs.notifySticker(prefs) }
+                    .coerceAtLeast(0)
+                addView(labeledSpinner("通知表情包", stickerNames.map { it.second }, stickerIdx) { idx ->
+                    Prefs.setNotifySticker(prefs, stickerNames[idx].first)
+                })
             }
-            addView(stickerEdit)
             addView(TextView(this@MainActivity).apply {
                 text = "對話框顯示秒數"; textSize = 16f; setPadding(0, dp(8), 0, dp(2))
             })
@@ -319,9 +324,16 @@ class MainActivity : Activity() {
             }
             addView(secondsEdit)
             addView(button("儲存通知連動設定") {
-                Prefs.setNotifySticker(prefs, stickerEdit.text.toString())
                 Prefs.setNotifyShowSeconds(prefs, secondsEdit.text.toString().toIntOrNull() ?: 15)
                 toast("已儲存"); refreshStatus()
+            })
+            addView(button("測試通知對話框") {
+                val handler = PetService.notificationHandler
+                if (handler != null) {
+                    handler("通知測試", "萊姆，桌寵有跳對話框嗎？",
+                        Prefs.notifySourcePackage(prefs), null)
+                    toast("已送出測試")
+                } else toast("桌寵未啟動，先啟動桌寵")
             })
         }
     }
