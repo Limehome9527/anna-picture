@@ -310,7 +310,7 @@ class AssetRepository(private val context: Context) {
                 ?.let { bmp = decodeFile(it) }
             if (bmp == null) bmp = readAssetBytes("stickers/$plain")?.let { decode(it) }
         }
-        if (bmp != null) bitmapCache.put(key, bmp)
+        bmp?.let { val clean = removeWhiteBackground(it); bitmapCache.put(key, clean); return clean }
         return bmp
     }
 
@@ -485,6 +485,34 @@ class AssetRepository(private val context: Context) {
         }
         bmp.setPixels(pixels, 0, w, 0, 0, w, h)
         return bmp
+    }
+
+    /** 表情去背（v1.0.8）：從邊緣 flood-fill 清除近白背景，內部白色保留。 */
+    private fun removeWhiteBackground(src: Bitmap): Bitmap {
+        val w = src.width; val h = src.height
+        if (w == 0 || h == 0) return src
+        val pixels = IntArray(w * h)
+        src.getPixels(pixels, 0, w, 0, 0, w, h)
+        fun isWhite(c: Int) = android.graphics.Color.alpha(c) > 200 &&
+            android.graphics.Color.red(c) > 242 && android.graphics.Color.green(c) > 242 &&
+            android.graphics.Color.blue(c) > 242
+        val seen = BooleanArray(w * h)
+        val queue = ArrayDeque<Int>()
+        for (x in 0 until w) { queue.add(x); queue.add((h - 1) * w + x) }
+        for (y in 0 until h) { queue.add(y * w); queue.add(y * w + w - 1) }
+        while (queue.isNotEmpty()) {
+            val i = queue.removeFirst()
+            if (seen[i] || !isWhite(pixels[i])) continue
+            seen[i] = true; pixels[i] = 0
+            val x = i % w; val y = i / w
+            if (x > 0) queue.add(i - 1)
+            if (x < w - 1) queue.add(i + 1)
+            if (y > 0) queue.add(i - w)
+            if (y < h - 1) queue.add(i + w)
+        }
+        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        out.setPixels(pixels, 0, w, 0, 0, w, h)
+        return out
     }
 
     private fun sampleSize(w: Int, h: Int, maxDim: Int): Int {

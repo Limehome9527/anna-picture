@@ -241,7 +241,7 @@ class PetService : Service() {
             visibility = View.GONE
             // 粉嫩手繪風底圖（程式繪製、可任意拉伸；萊姆手繪原圖未找到，拿到後可換九宮格圖）
             background = HandDrawnBubbleDrawable(dp(2).toFloat())
-            setPadding(dp(14), dp(11), dp(16), dp(11))
+            setPadding(dp(20), dp(14), dp(22), dp(14))
             setOnClickListener { onBubbleClicked() }
         }
         bubbleSticker = ImageView(this).apply {
@@ -269,13 +269,13 @@ class PetService : Service() {
                 color = 0xFFFFFBF5.toInt(); style = android.graphics.Paint.Style.FILL
             }
             private val stroke = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-                color = 0xFFF2A7C3.toInt(); style = android.graphics.Paint.Style.STROKE
-                strokeWidth = dp(1).toFloat()
+                color = 0xFF222222.toInt(); style = android.graphics.Paint.Style.STROKE
+                strokeWidth = dp(2).toFloat(); strokeCap = android.graphics.Paint.Cap.ROUND; strokeJoin = android.graphics.Paint.Join.ROUND
             }
             override fun onDraw(canvas: android.graphics.Canvas) {
                 val w = width.toFloat(); val h = height.toFloat()
                 val path = android.graphics.Path().apply {
-                    moveTo(0f, 0f); lineTo(w, 0f); lineTo(w / 2, h); close()
+                    moveTo(1f, 0f); quadTo(w * 0.30f, h * 0.45f, w / 2, h - 1f); quadTo(w * 0.72f, h * 0.42f, w - 1f, 0f); close()
                 }
                 canvas.drawPath(path, paint); canvas.drawPath(path, stroke)
             }
@@ -359,7 +359,7 @@ class PetService : Service() {
             bubbleH = bubbleBox.measuredHeight + dp(2)
         }
         val newW = maxOf(petW, bubbleW)
-        val bubbleOverlap = if (bubbleVisible) petH / 3 else 0 // 對話框貼近頭頂（v1.0.6：1/6 被素材透明邊吃掉，改 1/3）
+        val bubbleOverlap = if (bubbleVisible) (petH * 105 / 768 - 10).coerceAtLeast(0) else 0 // v1.0.8：尾巴尖距頭頂 10px（頭頂約在素材高 105/768 處）
         val newH = petH + bubbleH - bubbleOverlap
 
         val petLeft = params.x + (params.width - petW) / 2
@@ -871,47 +871,48 @@ class PetService : Service() {
 
 /** 粉嫩手繪風對話框底圖：奶油底、粉色微抖描邊、小愛心與星星裝飾，任意尺寸拉伸不糊。 */
 class HandDrawnBubbleDrawable(private val strokeW: Float) : android.graphics.drawable.Drawable() {
+    // v1.0.8 向量手繪對話框：黑線微抖、兩側小弧線，隨文字伸縮即時繪製，尾巴不拉歪
     private val fill = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
         color = 0xFFFFFBF5.toInt(); style = android.graphics.Paint.Style.FILL }
     private val stroke = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xFFF2A7C3.toInt(); style = android.graphics.Paint.Style.STROKE
+        color = 0xFF222222.toInt(); style = android.graphics.Paint.Style.STROKE
         strokeWidth = strokeW; strokeCap = android.graphics.Paint.Cap.ROUND
         strokeJoin = android.graphics.Paint.Join.ROUND }
-    private val deco = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xFFF7C6D9.toInt(); style = android.graphics.Paint.Style.FILL }
 
     override fun draw(canvas: android.graphics.Canvas) {
         val b = bounds
-        val inset = strokeW
-        val r = minOf(b.height() * 0.42f, 44f)
-        // 微抖手繪感：兩次描邊略錯位
-        val rect = android.graphics.RectF(b.left + inset, b.top + inset,
-            b.right - inset, b.bottom - inset)
-        canvas.drawRoundRect(rect, r, r, fill)
-        canvas.drawRoundRect(rect, r, r, stroke)
-        val rect2 = android.graphics.RectF(rect.left + 1.5f, rect.top + 1f,
-            rect.right - 1f, rect.bottom - 1.5f)
-        stroke.alpha = 90
-        canvas.drawRoundRect(rect2, r, r, stroke)
-        stroke.alpha = 255
-        // 角落小愛心
-        drawHeart(canvas, b.right - r * 0.55f, b.top + r * 0.5f, r * 0.22f)
-        drawHeart(canvas, b.left + r * 0.45f, b.bottom - r * 0.42f, r * 0.16f)
-    }
-
-    private fun drawHeart(canvas: android.graphics.Canvas, cx: Float, cy: Float, s: Float) {
+        val pad = strokeW * 3f
+        val left = b.left + pad; val top = b.top + pad
+        val right = b.right - pad; val bottom = b.bottom - pad
+        val r = minOf((bottom - top) * 0.42f, 44f)
+        // 微抖圓角框：各邊中點略偏移，模擬手繪
         val path = android.graphics.Path().apply {
-            moveTo(cx, cy + s)
-            cubicTo(cx - s * 1.6f, cy - s * 0.2f, cx - s * 0.7f, cy - s * 1.3f, cx, cy - s * 0.35f)
-            cubicTo(cx + s * 0.7f, cy - s * 1.3f, cx + s * 1.6f, cy - s * 0.2f, cx, cy + s)
+            moveTo(left + r, top + 1f)
+            quadTo((left + right) / 2, top - 1.5f, right - r, top + 1f)
+            quadTo(right + 1f, top + 1f, right - 1f, top + r)
+            quadTo(right + 1.5f, (top + bottom) / 2, right - 1f, bottom - r)
+            quadTo(right - 1f, bottom - 1f, right - r, bottom + 1f)
+            quadTo((left + right) / 2, bottom + 1.5f, left + r, bottom - 1f)
+            quadTo(left - 1f, bottom - 1f, left + 1f, bottom - r)
+            quadTo(left - 1.5f, (top + bottom) / 2, left + 1f, top + r)
+            quadTo(left + 1f, top + 1f, left + r, top + 1f)
             close()
         }
-        canvas.drawPath(path, deco)
+        canvas.drawPath(path, fill)
+        canvas.drawPath(path, stroke)
+        // 兩側小弧線（右上、左下，照萊姆手繪圖）
+        val arc = android.graphics.Path().apply {
+            moveTo(right - r * 0.35f, top - pad * 0.75f)
+            quadTo(right + pad * 0.55f, top + r * 0.10f, right + pad * 0.35f, top + r * 0.62f)
+            moveTo(left + r * 0.35f, bottom + pad * 0.75f)
+            quadTo(left - pad * 0.55f, bottom - r * 0.10f, left - pad * 0.35f, bottom - r * 0.62f)
+        }
+        canvas.drawPath(arc, stroke)
     }
 
-    override fun setAlpha(alpha: Int) { fill.alpha = alpha; stroke.alpha = alpha; deco.alpha = alpha }
+    override fun setAlpha(alpha: Int) { fill.alpha = alpha; stroke.alpha = alpha }
     override fun setColorFilter(cf: android.graphics.ColorFilter?) {
-        fill.colorFilter = cf; stroke.colorFilter = cf; deco.colorFilter = cf }
+        fill.colorFilter = cf; stroke.colorFilter = cf }
     @Deprecated("Deprecated in Java")
     override fun getOpacity(): Int = android.graphics.PixelFormat.TRANSLUCENT
 }
