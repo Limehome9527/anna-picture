@@ -1,0 +1,59 @@
+{
+  "canvas": [
+    768,
+    1152
+  ],
+  "parts": {
+    "outfit_torso": {
+      "pivot": [
+        384,
+        600
+      ]
+    },
+    "arm_l": {
+      "pivot": [
+        272,
+        400
+      ]
+    },
+    "arm_r": {
+      "pivot": [
+        496,
+        400
+      ]
+    },
+    "leg_l": {
+      "pivot": [
+        345,
+        680
+      ]
+    },
+    "leg_r": {
+      "pivot": [
+        423,
+        680
+      ]
+    },
+    "accessory_headdress": {
+      "pivot": [
+        384,
+        365
+      ],
+      "z": "front"
+    },
+    "accessory_collar": {
+      "pivot": [
+        384,
+        365
+      ],
+      "z": "front"
+    },
+    "accessory_apron": {
+      "pivot": [
+        384,
+        600
+      ],
+      "z": "front"
+    }
+  }
+}

@@ -301,11 +301,17 @@ class MainActivity : Activity() {
                 Prefs.setNotifyLinkEnabled(prefs, it) })
             notifySourceButton = button(notifySourceLabel()) { showAppPicker() }
             addView(notifySourceButton)
+            addView(TextView(this@MainActivity).apply {
+                text = "通知表情包名稱"; textSize = 16f; setPadding(0, dp(8), 0, dp(2))
+            })
             val stickerEdit = EditText(this@MainActivity).apply {
                 hint = "通知表情包名稱（預設 excited）"; textSize = 16f
                 setText(Prefs.notifySticker(prefs)); setSingleLine(true)
             }
             addView(stickerEdit)
+            addView(TextView(this@MainActivity).apply {
+                text = "對話框顯示秒數"; textSize = 16f; setPadding(0, dp(8), 0, dp(2))
+            })
             val secondsEdit = EditText(this@MainActivity).apply {
                 hint = "顯示秒數（預設 15）"; textSize = 16f
                 inputType = android.text.InputType.TYPE_CLASS_NUMBER
@@ -501,15 +507,19 @@ class MainActivity : Activity() {
                 refreshWardrobe(); refreshStatus(); toast("換上「${outfit.displayName}」了")
             }
             cell.setOnLongClickListener {
-                val options = mutableListOf("匯出這套服裝 (.zip)")
-                if (!outfit.builtin || repo.hasImportedOutfit(outfit.name))
-                    options.add("刪除匯入的這套")
+                val deletable = !outfit.builtin || repo.hasImportedOutfit(outfit.name)
+                val options = arrayOf("匯出這套服裝 (.zip)", "刪除這套")
                 AlertDialog.Builder(this).setTitle(outfit.displayName)
-                    .setItems(options.toTypedArray()) { _, which ->
+                    .setItems(options) { _, which ->
                         if (which == 0) exportOutfit(outfit.name)
-                        else confirmDelete("刪除「${outfit.displayName}」的匯入包？") {
+                        else if (!deletable) {
+                            AlertDialog.Builder(this)
+                                .setMessage("「${outfit.displayName}」是內建服裝，不能刪除。")
+                                .setPositiveButton("知道了", null).show()
+                        } else confirmDelete("刪除「${outfit.displayName}」的匯入包？") {
                             repo.deleteImportedOutfit(outfit.name)
-                            if (Prefs.outfit(prefs) == outfit.name && !outfit.builtin)
+                            if (Prefs.outfit(prefs) == outfit.name &&
+                                repo.listOutfits().none { it.name == outfit.name })
                                 Prefs.setOutfit(prefs, "default", manual = true)
                             afterImport()
                         }
