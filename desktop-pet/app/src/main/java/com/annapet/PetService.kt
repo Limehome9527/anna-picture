@@ -369,17 +369,23 @@ class PetService : Service() {
         petOffsetX = (newW - petW) / 2
         val bubbleOffsetX = (newW - bubbleW) / 2
         if (bubbleVisible && bubbleW > 0) {
-            // 尾巴往中間畫：對齊頭左緣（tailOnLeft，桌寵在右半）或頭右緣（桌寵在左半），不再固定 30%/70%。
+            // v1.1.3 尾巴朝向（萊姆：v1.1.2 截圖還是沒修）：每次 layout 依錨點即時判定左右，
+            // 不只開框時算一次——走動/拖曳跨過中線也要翻。左側尾巴朝右、右側朝左。
+            // 對齊的是「尾尖」：尾尖勾向該側並切齊頭緣，基部中心往反方向退 lean 距離。
             // 頭半寬約 petW*0.081（素材頭部 x 188..313/512、顯示寬為 petW*2/3 換算）。
+            val onRightHalf = anchorLeft + petW / 2 >= screenW() / 2
+            bubbleDrawable.tailOnLeft = onRightHalf // 右半朝左、左半朝右
             val headHalf = petW * 0.081f
             val petCenterX = petOffsetX + petW / 2f
-            val targetX = if (bubbleDrawable.tailOnLeft) petCenterX - headHalf
-                          else petCenterX + headHalf
-            val frac = ((targetX - bubbleOffsetX) / bubbleW).coerceIn(0.14f, 0.86f)
+            val lean = dp(7) * HandDrawnBubbleDrawable.TAIL_LEAN // 與 drawable 尾尖偏移一致
+            val tipTargetX = if (onRightHalf) petCenterX - headHalf  // 朝左，切齊頭左緣
+                             else petCenterX + headHalf              // 朝右，切齊頭右緣
+            val baseCx = tipTargetX + if (onRightHalf) lean else -lean
+            val frac = ((baseCx - bubbleOffsetX) / bubbleW).coerceIn(0.14f, 0.86f)
             if (frac != bubbleDrawable.tailCxFraction) {
                 bubbleDrawable.tailCxFraction = frac
-                bubble.invalidate()
             }
+            bubble.invalidate()
         }
         petView.layoutParams = FrameLayout.LayoutParams(
             petW, petH, Gravity.BOTTOM or Gravity.START
@@ -483,6 +489,10 @@ class PetService : Service() {
         params.y = anchorBottom - params.height
         if (viewAttached) {
             try { wm.updateViewLayout(root, params) } catch (_: Exception) { }
+            // v1.1.3 對話框開著時走動/拖曳跨中線，尾巴朝向即時翻（幾何不變、不 settle）
+            if (bubbleBox.visibility == View.VISIBLE &&
+                (anchorLeft + petWidthPx() / 2 >= screenW() / 2) != bubbleDrawable.tailOnLeft
+            ) updateLayout()
         }
     }
 
@@ -896,7 +906,7 @@ class PetService : Service() {
         } else {
             bubbleSticker.visibility = View.GONE
         }
-        // 尾巴翻邊（v1.1.2 顛倒，萊姆定案）：桌寵在螢幕左側尾巴朝右（對齊頭右緣），
+        // 尾巴翻邊（v1.1.3）：桌寵在螢幕左側尾巴朝右（尾尖切齊頭右緣），
         // 在右側尾巴朝左（對齊頭左緣）。tailOnLeft=true 代表尾巴靠左/朝左。
         bubbleDrawable.tailOnLeft = petLeft() + petWidthPx() / 2 >= screenW() / 2
         bubble.invalidate()
@@ -972,8 +982,14 @@ class HandDrawnBubbleDrawable(
     private val strokeW: Float,
     private val tailH: Float = 0f
 ) : android.graphics.drawable.Drawable() {
-    var tailOnLeft: Boolean = true
-    var tailCxFraction: Float = 0.5f // v1.1.1 由 PetService 依頭緣位置算，往中間靠
+    var tailOnLeft: Boolean = true // true=尾尖朝左（桌寵在右半）、false=朝右（左半）
+    var tailCxFraction: Float = 0.5f // v1.1.3 基部中心位置，由 PetService 依尾尖切齊頭緣反推
+
+    companion object {
+        // v1.1.3 尾尖水平偏移 = tailH * TAIL_LEAN。舊版 0.18（約 1dp）幾乎看不出朝向，
+        // 萊姆截圖說尾巴還是沒修；改 0.85 讓尾巴明顯勾向該側，PetService 對齊尾尖時共用此值。
+        const val TAIL_LEAN = 0.85f
+    }
     // v1.0.8 向量手繪對話框：黑線微抖、兩側小弧線，隨文字伸縮即時繪製，尾巴不拉歪
     private val fill = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
         color = 0xFFFFFBF5.toInt(); style = android.graphics.Paint.Style.FILL }
@@ -998,13 +1014,16 @@ class HandDrawnBubbleDrawable(
             // 尾巴連著下緣一筆畫出（v1.0.9）：下緣走到尾巴基部，微抖曲線下探成尖再回下緣
             run {
                 val tailCx = left + (right - left) * tailCxFraction
-                val halfBase = tailH * 0.55f // v1.1.0 小尾巴：基部窄、帶弧度微彎（照萊姆手繪）
+                val halfBase = tailH * 0.55f // 小尾巴：基部窄（照萊姆手繪）
+                // v1.1.3 明顯勾向：尾尖偏移 TAIL_LEAN*tailH，兩側弧不對稱——
+                // 朝向側弧線較陡直下探、背向側弧線較平緩拉長，方向一眼可辨。
+                val dir = if (tailOnLeft) -1f else 1f // 朝左=-1、朝右=+1
+                val tipX = tailCx + dir * tailH * TAIL_LEAN
                 quadTo((right - r + tailCx + halfBase) / 2, bottom + 1.5f, tailCx + halfBase, bottom - 0.5f)
-                // 右側弧線下探，尖端略偏左形成微彎
-                quadTo(tailCx + halfBase * 0.55f, bottom + tailH * 0.62f,
-                    tailCx + (if (tailOnLeft) -tailH * 0.18f else tailH * 0.18f), bottom + tailH)
-                // 左側弧線回下緣，弧度較平
-                quadTo(tailCx - halfBase * 0.72f, bottom + tailH * 0.42f, tailCx - halfBase, bottom - 0.5f)
+                quadTo(tailCx + halfBase * 0.55f + dir * tailH * 0.35f, bottom + tailH * 0.62f,
+                    tipX, bottom + tailH)
+                quadTo(tailCx - halfBase * 0.72f + dir * tailH * 0.30f, bottom + tailH * 0.42f,
+                    tailCx - halfBase, bottom - 0.5f)
                 quadTo((tailCx - halfBase + left + r) / 2, bottom + 1.5f, left + r, bottom - 1f)
             }
             quadTo(left - 1f, bottom - 1f, left + 1f, bottom - r)
