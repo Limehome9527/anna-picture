@@ -70,6 +70,16 @@ object Prefs {
     fun setNotifySticker(p: SharedPreferences, v: String) =
         p.edit().putString("notify_sticker", v.trim()).apply()
 
+    // 通知診斷（只存時間與結果代碼，不存通知內容）：設定頁顯示監聽器是否活著、上一則來源通知下場
+    fun notifyListenerConnectedAt(p: SharedPreferences) = p.getLong("notify_listener_connected_at", 0L)
+    fun setNotifyListenerConnectedAt(p: SharedPreferences, at: Long) =
+        p.edit().putLong("notify_listener_connected_at", at).apply()
+    fun notifyLastEventAt(p: SharedPreferences) = p.getLong("notify_last_event_at", 0L)
+    fun notifyLastResult(p: SharedPreferences): String = p.getString("notify_last_result", "") ?: ""
+    fun setNotifyLastEvent(p: SharedPreferences, result: String) =
+        p.edit().putLong("notify_last_event_at", System.currentTimeMillis())
+            .putString("notify_last_result", result).apply()
+
     fun notifyShowSeconds(p: SharedPreferences) = p.getInt("notify_show_sec", 15).coerceIn(3, 60)
     fun setNotifyShowSeconds(p: SharedPreferences, v: Int) =
         p.edit().putInt("notify_show_sec", v.coerceIn(3, 60)).apply()

@@ -114,6 +114,10 @@ class PetService : Service() {
     private var petOffsetX = 0 // 視窗左緣到角色左緣
     // 通知對話框優先：顯示期間閒置/隨機台詞不得蓋掉通知原文
     private var notificationBubbleUntil = 0L
+    // v1.1.1 擴窗/縮窗 settle：視窗幾何變更時先藏 root，等新尺寸 layout 完成才顯示，
+    // 避免子 view margin 先變、視窗 x/y 後變的中間幀把人拉走再跳回（開框/關框各一次）
+    private var settleToken = 0
+    private var settleRestore: Runnable? = null
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).roundToInt()
     private fun petWidthPx(): Int = dp(Prefs.petWidthDp(prefs))
@@ -341,7 +345,7 @@ class PetService : Service() {
 
     /** v1.1.0 以固定錨點重算視窗：框寬變化只改視窗寬與框/人 offset，
      *  anchorLeft/anchorBottom 不動，框消失人也不跳回。不在此 clamp（避免 insets 變化拉人）。 */
-    private fun updateLayout() {
+    private fun updateLayout(settleAfterResize: Boolean = false) {
         if (!viewAttached) return
         val petW = petWidthPx()
         val petH = petHeightPx()
@@ -357,10 +361,26 @@ class PetService : Service() {
             bubbleH = bubbleBox.measuredHeight + dp(2)
         }
         val newW = maxOf(petW, bubbleW)
-        val bubbleOverlap = if (bubbleVisible) (petH * 105 / 768 - 10).coerceAtLeast(0) else 0
+        // v1.1.1 對話框貼近頭頂：以目前圖可見上緣（頭頂）為準。
+        // 尾巴尖在 bubble view 底上方 dp(6)（drawable pad），bubbleH 又多 dp(2)，
+        // 舊算法沒算這 dp(8)，實際留空約 32px；新算法留空約 dp(3)（約舊的 1/3）。
+        val bubbleOverlap = if (bubbleVisible) (visibleInsets()[1] + dp(5)).coerceAtLeast(0) else 0
         val newH = petH + bubbleH - bubbleOverlap
         petOffsetX = (newW - petW) / 2
         val bubbleOffsetX = (newW - bubbleW) / 2
+        if (bubbleVisible && bubbleW > 0) {
+            // 尾巴往中間畫：對齊頭左緣（桌寵在左半）或頭右緣（右半），不再固定 30%/70%。
+            // 頭半寬約 petW*0.081（素材頭部 x 188..313/512、顯示寬為 petW*2/3 換算）。
+            val headHalf = petW * 0.081f
+            val petCenterX = petOffsetX + petW / 2f
+            val targetX = if (bubbleDrawable.tailOnLeft) petCenterX - headHalf
+                          else petCenterX + headHalf
+            val frac = ((targetX - bubbleOffsetX) / bubbleW).coerceIn(0.14f, 0.86f)
+            if (frac != bubbleDrawable.tailCxFraction) {
+                bubbleDrawable.tailCxFraction = frac
+                bubble.invalidate()
+            }
+        }
         petView.layoutParams = FrameLayout.LayoutParams(
             petW, petH, Gravity.BOTTOM or Gravity.START
         ).apply { leftMargin = petOffsetX }
@@ -370,13 +390,42 @@ class PetService : Service() {
             Gravity.TOP or Gravity.START
         ).apply { leftMargin = bubbleOffsetX }
         val old = intArrayOf(params.width, params.height, params.x, params.y)
+        val newGeom = intArrayOf(newW, newH, anchorLeft - petOffsetX, anchorBottom - newH)
+        val geomChanged = !old.contentEquals(newGeom)
+        // 幾何會變時先藏起來再改 margin/視窗，兩者同幀生效、settle 後才顯示（v1.1.1）
+        val settle = settleAfterResize && geomChanged
+        if (settle) root.visibility = View.INVISIBLE
         params.width = newW
         params.height = newH
-        params.x = anchorLeft - petOffsetX
-        params.y = anchorBottom - newH
-        if (!old.contentEquals(intArrayOf(params.width, params.height, params.x, params.y))) {
+        params.x = newGeom[2]
+        params.y = newGeom[3]
+        if (geomChanged) {
             try { wm.updateViewLayout(root, params) } catch (_: Exception) { }
         }
+        if (settle) scheduleSettleRestore(newW, newH)
+    }
+
+    /** 等 root 以新視窗尺寸完成 layout 後才顯示；逾時保底顯示，快速開關框只認最新一次。 */
+    private fun scheduleSettleRestore(expectW: Int, expectH: Int) {
+        val token = ++settleToken
+        settleRestore?.let { handler.removeCallbacks(it) }
+        val restore = object : Runnable {
+            override fun run() {
+                if (token != settleToken) return
+                if (root.width == expectW && root.height == expectH) {
+                    root.visibility = View.VISIBLE
+                } else {
+                    // 還沒 layout 到新尺寸：下一幀再查（拉長錨點生效等待，不影響拖曳/走動）
+                    handler.postDelayed(this, 16)
+                }
+            }
+        }
+        settleRestore = restore
+        root.postOnAnimation(restore)
+        handler.postDelayed({
+            if (token == settleToken && root.visibility != View.VISIBLE)
+                root.visibility = View.VISIBLE
+        }, 160)
     }
 
     /** 目前圖不透明像素 bbox 的四邊透明邊距（pet view px）。素材方形畫布有透明邊，
@@ -845,7 +894,7 @@ class PetService : Service() {
         bubble.invalidate()
         // 先以 INVISIBLE 量測並擴窗，再顯示（v1.0.9 防點擊閃移：不在舊小窗先畫一幀）
         bubbleBox.visibility = View.INVISIBLE
-        updateLayout()
+        updateLayout(settleAfterResize = true)
         bubbleBox.visibility = View.VISIBLE
         if (isNotification) notificationBubbleUntil =
             System.currentTimeMillis() + seconds * 1000L
@@ -861,7 +910,7 @@ class PetService : Service() {
         bubbleBox.visibility = View.GONE
         bubblePendingIntent = null
         bubblePackage = null
-        updateLayout()
+        updateLayout(settleAfterResize = true)
     }
 
     private fun onBubbleClicked() {
@@ -916,6 +965,7 @@ class HandDrawnBubbleDrawable(
     private val tailH: Float = 0f
 ) : android.graphics.drawable.Drawable() {
     var tailOnLeft: Boolean = true
+    var tailCxFraction: Float = 0.5f // v1.1.1 由 PetService 依頭緣位置算，往中間靠
     // v1.0.8 向量手繪對話框：黑線微抖、兩側小弧線，隨文字伸縮即時繪製，尾巴不拉歪
     private val fill = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
         color = 0xFFFFFBF5.toInt(); style = android.graphics.Paint.Style.FILL }
@@ -939,13 +989,12 @@ class HandDrawnBubbleDrawable(
             quadTo(right - 1f, bottom - 1f, right - r, bottom + 1f)
             // 尾巴連著下緣一筆畫出（v1.0.9）：下緣走到尾巴基部，微抖曲線下探成尖再回下緣
             run {
-                val tailCx = if (tailOnLeft) left + (right - left) * 0.30f
-                             else left + (right - left) * 0.70f
+                val tailCx = left + (right - left) * tailCxFraction
                 val halfBase = tailH * 0.55f // v1.1.0 小尾巴：基部窄、帶弧度微彎（照萊姆手繪）
                 quadTo((right - r + tailCx + halfBase) / 2, bottom + 1.5f, tailCx + halfBase, bottom - 0.5f)
                 // 右側弧線下探，尖端略偏左形成微彎
                 quadTo(tailCx + halfBase * 0.55f, bottom + tailH * 0.62f,
-                    tailCx - tailH * 0.18f, bottom + tailH)
+                    tailCx + (if (tailOnLeft) -tailH * 0.18f else tailH * 0.18f), bottom + tailH)
                 // 左側弧線回下緣，弧度較平
                 quadTo(tailCx - halfBase * 0.72f, bottom + tailH * 0.42f, tailCx - halfBase, bottom - 0.5f)
                 quadTo((tailCx - halfBase + left + r) / 2, bottom + 1.5f, left + r, bottom - 1f)

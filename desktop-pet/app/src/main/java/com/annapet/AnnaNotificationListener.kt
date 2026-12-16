@@ -1,6 +1,7 @@
 package com.annapet
 
 import android.app.Notification
+import android.content.ComponentName
 import android.content.Intent
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
@@ -20,10 +21,24 @@ class AnnaNotificationListener : NotificationListenerService() {
     private var lastText: String? = null
     private var lastPostedAt: Long = 0L
 
+    override fun onListenerConnected() {
+        super.onListenerConnected()
+        Prefs.setNotifyListenerConnectedAt(Prefs.of(this), System.currentTimeMillis())
+    }
+
+    override fun onListenerDisconnected() {
+        super.onListenerDisconnected()
+        // 更新安裝後監聽器常被系統斷開未重連：主動要求 rebind（v1.1.1）
+        try {
+            requestRebind(ComponentName(this, AnnaNotificationListener::class.java))
+        } catch (_: Exception) { }
+    }
+
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         if (sbn == null) return
+        // 桌寵自身前景通知（「正在陪你」）不是來源通知，永遠忽略
+        if (sbn.packageName == packageName) return
         val prefs = Prefs.of(this)
-        if (!Prefs.notifyLinkEnabled(prefs)) return
         var source = Prefs.notifySourcePackage(prefs)
         if (source.isEmpty()) {
             // 來源未設定時自動找 Muse（與設定頁相同邏輯），找到就存起來
@@ -37,11 +52,19 @@ class AnnaNotificationListener : NotificationListenerService() {
         }
         // 不是指定來源：連內容都不讀，直接丟棄
         if (sbn.packageName != source) return
+        if (!Prefs.notifyLinkEnabled(prefs)) {
+            Prefs.setNotifyLastEvent(prefs, "連動未開啟")
+            return
+        }
 
         // 防吵：同一則通知更新（同 key）不重複跳；
         // 短時間多則只顯示最新一則（PetService 端直接取代目前對話框，不排隊）。
         val extras = sbn.notification.extras
-        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
+        var title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
+        if (title.isEmpty())
+            title = extras.getCharSequence(Notification.EXTRA_TITLE_BIG)?.toString()?.trim().orEmpty()
+        if (title.isEmpty())
+            title = extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString()?.trim().orEmpty()
         // v1.1.0 取通知原文：優先 MessagingStyle 最後一則 / BIG_TEXT（完整內文），
         // 再退 TEXT_LINES / TEXT / SUB_TEXT，避免只拿到摘要或被台詞取代
         var text = ""
@@ -59,14 +82,26 @@ class AnnaNotificationListener : NotificationListenerService() {
         }
         if (text.isEmpty()) text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
         if (text.isEmpty()) text = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()?.trim().orEmpty()
-        if (title.isEmpty() && text.isEmpty()) return
+        if (text.isEmpty()) text = extras.getCharSequence(Notification.EXTRA_INFO_TEXT)?.toString()?.trim().orEmpty()
+        if (text.isEmpty()) text = extras.getCharSequence(Notification.EXTRA_SUMMARY_TEXT)?.toString()?.trim().orEmpty()
+        if (text.isEmpty()) text = sbn.notification.tickerText?.toString()?.trim().orEmpty()
+        if (title.isEmpty() && text.isEmpty()) {
+            Prefs.setNotifyLastEvent(prefs, "內容為空未顯示")
+            return
+        }
         // 群組摘要且無內文不跳，避免空框
         if (text.isEmpty() &&
-            (sbn.notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
+            (sbn.notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0) {
+            Prefs.setNotifyLastEvent(prefs, "群組摘要無內文未顯示")
+            return
+        }
 
         val now = System.currentTimeMillis()
         val dedupeKey = title + "|" + text
-        if (sbn.key == lastKey && dedupeKey == lastText && now - lastPostedAt < 10_000L) return
+        if (sbn.key == lastKey && dedupeKey == lastText && now - lastPostedAt < 10_000L) {
+            Prefs.setNotifyLastEvent(prefs, "同內容去重未顯示")
+            return
+        }
         lastKey = sbn.key
         lastText = dedupeKey
         lastPostedAt = now
@@ -86,8 +121,10 @@ class AnnaNotificationListener : NotificationListenerService() {
         if (handler != null) {
             handler(title.take(80), text.take(200), sbn.packageName,
                 sbn.notification.contentIntent)
+            Prefs.setNotifyLastEvent(prefs, "已顯示原文")
             return
         }
+        Prefs.setNotifyLastEvent(prefs, "桌寵未執行，嘗試拉起")
         // 桌寵沒在跑：用 startForegroundService 拉起（通知監聽器屬豁免情境，失敗就放棄）
         try {
             startForegroundService(intent)

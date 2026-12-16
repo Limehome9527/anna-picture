@@ -351,7 +351,7 @@ class MainActivity : Activity() {
         val label = try {
             packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString()
         } catch (_: Exception) { pkg }
-        return "通知來源：$label"
+        return "通知來源：$label（$pkg）"
     }
 
     private fun showAppPicker() {
@@ -477,10 +477,16 @@ class MainActivity : Activity() {
         val pm = getSystemService(PowerManager::class.java)
         val battery = pm.isIgnoringBatteryOptimizations(packageName)
         fun mark(ok: Boolean) = if (ok) "✓" else "✗"
+        fun fmtTime(at: Long): String = if (at <= 0L) "無" else
+            java.text.SimpleDateFormat("MM/dd HH:mm:ss", java.util.Locale.TAIWAN)
+                .format(java.util.Date(at))
+        val lastResult = Prefs.notifyLastResult(prefs).ifEmpty { "尚無來源通知" }
         statusText.text = "懸浮窗 ${mark(overlay)}　通知 ${mark(notif)}　" +
             "電池最佳化忽略 ${mark(battery)}　通知存取 ${mark(isNotificationListenerEnabled())}\n" +
             "桌寵狀態：${if (PetService.isRunning) "執行中" else "未啟動"}　" +
-            "目前服裝：${repo.outfitInfo(Prefs.outfit(prefs)).displayName}"
+            "目前服裝：${repo.outfitInfo(Prefs.outfit(prefs)).displayName}\n" +
+            "通知監聽連上：${fmtTime(Prefs.notifyListenerConnectedAt(prefs))}　" +
+            "上一則來源通知：${fmtTime(Prefs.notifyLastEventAt(prefs))}（$lastResult）"
     }
 
     private fun isNotificationListenerEnabled(): Boolean {
