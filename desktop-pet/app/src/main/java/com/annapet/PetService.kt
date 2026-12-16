@@ -369,7 +369,7 @@ class PetService : Service() {
         petOffsetX = (newW - petW) / 2
         val bubbleOffsetX = (newW - bubbleW) / 2
         if (bubbleVisible && bubbleW > 0) {
-            // 尾巴往中間畫：對齊頭左緣（桌寵在左半）或頭右緣（右半），不再固定 30%/70%。
+            // 尾巴往中間畫：對齊頭左緣（tailOnLeft，桌寵在右半）或頭右緣（桌寵在左半），不再固定 30%/70%。
             // 頭半寬約 petW*0.081（素材頭部 x 188..313/512、顯示寬為 petW*2/3 換算）。
             val headHalf = petW * 0.081f
             val petCenterX = petOffsetX + petW / 2f
@@ -409,15 +409,22 @@ class PetService : Service() {
     private fun scheduleSettleRestore(expectW: Int, expectH: Int) {
         val token = ++settleToken
         settleRestore?.let { handler.removeCallbacks(it) }
+        // v1.1.2 定錨時間再增加：新尺寸連續穩定 4 幀（約 64ms）才顯示，
+        // 避免視窗幾何剛生效就亮出來造成閃爍；逾時保底 400ms。
+        var stableFrames = 0
         val restore = object : Runnable {
             override fun run() {
                 if (token != settleToken) return
                 if (root.width == expectW && root.height == expectH) {
-                    root.visibility = View.VISIBLE
+                    stableFrames++
+                    if (stableFrames >= 4) {
+                        root.visibility = View.VISIBLE
+                        return
+                    }
                 } else {
-                    // 還沒 layout 到新尺寸：下一幀再查（拉長錨點生效等待，不影響拖曳/走動）
-                    handler.postDelayed(this, 16)
+                    stableFrames = 0
                 }
+                root.postOnAnimation(this)
             }
         }
         settleRestore = restore
@@ -425,7 +432,7 @@ class PetService : Service() {
         handler.postDelayed({
             if (token == settleToken && root.visibility != View.VISIBLE)
                 root.visibility = View.VISIBLE
-        }, 160)
+        }, 400)
     }
 
     /** 目前圖不透明像素 bbox 的四邊透明邊距（pet view px）。素材方形畫布有透明邊，
@@ -889,8 +896,9 @@ class PetService : Service() {
         } else {
             bubbleSticker.visibility = View.GONE
         }
-        // 尾巴翻邊：桌寵在左半邊尾巴偏左、右半邊偏右，指向本體
-        bubbleDrawable.tailOnLeft = petLeft() + petWidthPx() / 2 < screenW() / 2
+        // 尾巴翻邊（v1.1.2 顛倒，萊姆定案）：桌寵在螢幕左側尾巴朝右（對齊頭右緣），
+        // 在右側尾巴朝左（對齊頭左緣）。tailOnLeft=true 代表尾巴靠左/朝左。
+        bubbleDrawable.tailOnLeft = petLeft() + petWidthPx() / 2 >= screenW() / 2
         bubble.invalidate()
         // 先以 INVISIBLE 量測並擴窗，再顯示（v1.0.9 防點擊閃移：不在舊小窗先畫一幀）
         bubbleBox.visibility = View.INVISIBLE

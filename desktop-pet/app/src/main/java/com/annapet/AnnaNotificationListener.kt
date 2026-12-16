@@ -40,20 +40,34 @@ class AnnaNotificationListener : NotificationListenerService() {
         if (sbn.packageName == packageName) return
         val prefs = Prefs.of(this)
         var source = Prefs.notifySourcePackage(prefs)
+        // v1.1.2：來源若被選成桌寵自己，永遠收不到（自身通知被忽略），視同未設定重找
+        if (source == packageName) source = ""
         if (source.isEmpty()) {
-            // 來源未設定時自動找 Muse（與設定頁相同邏輯），找到就存起來
-            val muse = packageManager.queryIntentActivities(
+            // 來源未設定時自動找 Muse 本體：排除自己、名稱完全等於 Muse 優先，
+            // 其次名稱以 Muse 開頭、package 含 muse（避免誤選名稱含 muse 的其他 App）
+            val candidates = packageManager.queryIntentActivities(
                 Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
-                .firstOrNull { it.loadLabel(packageManager).toString()
-                    .contains("Muse", ignoreCase = true) }
-            if (muse == null) return
-            source = muse.activityInfo.packageName
+                .filter { it.activityInfo.packageName != packageName }
+                .map { it.activityInfo.packageName to
+                    it.loadLabel(packageManager).toString().trim() }
+                .distinctBy { it.first }
+            val muse = candidates.firstOrNull { it.second.equals("Muse", true) }
+                ?: candidates.firstOrNull { it.second.startsWith("Muse", true) }
+                ?: candidates.firstOrNull { it.first.contains("muse", true) }
+            if (muse == null) {
+                Prefs.setNotifyLastEvent(prefs, "來源未設定且找不到 Muse", sbn.packageName)
+                return
+            }
+            source = muse.first
             Prefs.setNotifySourcePackage(prefs, source)
         }
-        // 不是指定來源：連內容都不讀，直接丟棄
-        if (sbn.packageName != source) return
+        // 不是指定來源：內容不讀，只記 package 供診斷核對來源是否選錯（v1.1.2）
+        if (sbn.packageName != source) {
+            Prefs.setNotifyLastEvent(prefs, "非來源已忽略（設定來源：$source）", sbn.packageName)
+            return
+        }
         if (!Prefs.notifyLinkEnabled(prefs)) {
-            Prefs.setNotifyLastEvent(prefs, "連動未開啟")
+            Prefs.setNotifyLastEvent(prefs, "連動未開啟", sbn.packageName)
             return
         }
 
@@ -86,20 +100,20 @@ class AnnaNotificationListener : NotificationListenerService() {
         if (text.isEmpty()) text = extras.getCharSequence(Notification.EXTRA_SUMMARY_TEXT)?.toString()?.trim().orEmpty()
         if (text.isEmpty()) text = sbn.notification.tickerText?.toString()?.trim().orEmpty()
         if (title.isEmpty() && text.isEmpty()) {
-            Prefs.setNotifyLastEvent(prefs, "內容為空未顯示")
+            Prefs.setNotifyLastEvent(prefs, "內容為空未顯示", sbn.packageName)
             return
         }
         // 群組摘要且無內文不跳，避免空框
         if (text.isEmpty() &&
             (sbn.notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0) {
-            Prefs.setNotifyLastEvent(prefs, "群組摘要無內文未顯示")
+            Prefs.setNotifyLastEvent(prefs, "群組摘要無內文未顯示", sbn.packageName)
             return
         }
 
         val now = System.currentTimeMillis()
         val dedupeKey = title + "|" + text
         if (sbn.key == lastKey && dedupeKey == lastText && now - lastPostedAt < 10_000L) {
-            Prefs.setNotifyLastEvent(prefs, "同內容去重未顯示")
+            Prefs.setNotifyLastEvent(prefs, "同內容去重未顯示", sbn.packageName)
             return
         }
         lastKey = sbn.key
@@ -121,10 +135,10 @@ class AnnaNotificationListener : NotificationListenerService() {
         if (handler != null) {
             handler(title.take(80), text.take(200), sbn.packageName,
                 sbn.notification.contentIntent)
-            Prefs.setNotifyLastEvent(prefs, "已顯示原文")
+            Prefs.setNotifyLastEvent(prefs, "已顯示原文", sbn.packageName)
             return
         }
-        Prefs.setNotifyLastEvent(prefs, "桌寵未執行，嘗試拉起")
+        Prefs.setNotifyLastEvent(prefs, "桌寵未執行，嘗試拉起", sbn.packageName)
         // 桌寵沒在跑：用 startForegroundService 拉起（通知監聽器屬豁免情境，失敗就放棄）
         try {
             startForegroundService(intent)

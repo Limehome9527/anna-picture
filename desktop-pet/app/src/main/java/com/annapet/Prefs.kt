@@ -76,9 +76,16 @@ object Prefs {
         p.edit().putLong("notify_listener_connected_at", at).apply()
     fun notifyLastEventAt(p: SharedPreferences) = p.getLong("notify_last_event_at", 0L)
     fun notifyLastResult(p: SharedPreferences): String = p.getString("notify_last_result", "") ?: ""
-    fun setNotifyLastEvent(p: SharedPreferences, result: String) =
-        p.edit().putLong("notify_last_event_at", System.currentTimeMillis())
-            .putString("notify_last_result", result).apply()
+    /** v1.1.2 診斷：實際收到通知的 package（只存 package 與時間，不存內容），
+     *  用來核對設定來源是否選錯 Muse 本體。 */
+    fun notifyLastPackage(p: SharedPreferences): String =
+        p.getString("notify_last_package", "") ?: ""
+    fun setNotifyLastEvent(p: SharedPreferences, result: String, pkg: String = "") {
+        val e = p.edit().putLong("notify_last_event_at", System.currentTimeMillis())
+            .putString("notify_last_result", result)
+        if (pkg.isNotEmpty()) e.putString("notify_last_package", pkg)
+        e.apply()
+    }
 
     fun notifyShowSeconds(p: SharedPreferences) = p.getInt("notify_show_sec", 15).coerceIn(3, 60)
     fun setNotifyShowSeconds(p: SharedPreferences, v: Int) =

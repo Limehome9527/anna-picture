@@ -88,13 +88,24 @@ class MainActivity : Activity() {
         repo = AssetRepository(this); repo.ensureDirs()
         importer = Importer(this, repo)
         font = try { Typeface.createFromAsset(assets, "fonts/yozai.ttf") } catch (_: Exception) { null }
-        // 通知來源預設 Muse：首次開啟自動找名稱含 Muse 的 App
-        if (Prefs.notifySourcePackage(prefs).isEmpty()) {
-            val muse = packageManager.queryIntentActivities(
+        // 通知來源預設 Muse 本體（v1.1.2）：排除桌寵自己，名稱完全等於 Muse 優先，
+        // 其次名稱以 Muse 開頭、package 含 muse；來源若是自己或已卸載，重新偵測
+        val savedSource = Prefs.notifySourcePackage(prefs)
+        val sourceValid = savedSource.isNotEmpty() && savedSource != packageName &&
+            try { packageManager.getApplicationInfo(savedSource, 0); true }
+            catch (_: Exception) { false }
+        if (!sourceValid) {
+            val candidates = packageManager.queryIntentActivities(
                 Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
-                .firstOrNull { it.loadLabel(packageManager).toString()
-                    .contains("Muse", ignoreCase = true) }
-            muse?.let { Prefs.setNotifySourcePackage(prefs, it.activityInfo.packageName) }
+                .filter { it.activityInfo.packageName != packageName }
+                .map { it.activityInfo.packageName to
+                    it.loadLabel(packageManager).toString().trim() }
+                .distinctBy { it.first }
+            val muse = candidates.firstOrNull { it.second.equals("Muse", true) }
+                ?: candidates.firstOrNull { it.second.startsWith("Muse", true) }
+                ?: candidates.firstOrNull { it.first.contains("muse", true) }
+            if (muse != null) Prefs.setNotifySourcePackage(prefs, muse.first)
+            else if (savedSource == packageName) Prefs.setNotifySourcePackage(prefs, "")
         }
         restoreScrollY = savedInstanceState?.getInt("scroll_y", 0) ?: 0
         buildUi(); window.decorView.post { initializing = false }
@@ -356,9 +367,15 @@ class MainActivity : Activity() {
 
     private fun showAppPicker() {
         val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        // v1.1.2：排除桌寵自己（選自己永遠收不到）；Muse 本體排最前並標示
         val apps = packageManager.queryIntentActivities(intent, 0)
-            .map { it.activityInfo.packageName to it.loadLabel(packageManager).toString() }
-            .distinctBy { it.first }.sortedBy { it.second.lowercase() }
+            .map { it.activityInfo.packageName to it.loadLabel(packageManager).toString().trim() }
+            .distinctBy { it.first }
+            .filter { it.first != packageName }
+            .sortedWith(compareBy(
+                { if (it.second.equals("Muse", true)) 0
+                  else if (it.second.startsWith("Muse", true)) 1 else 2 },
+                { it.second.lowercase() }))
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(8), dp(16), 0) }
         val search = EditText(this).apply { hint = "搜尋 App 名稱"; setSingleLine(true); textSize = 16f; font?.let { typeface = it } }
@@ -379,9 +396,18 @@ class MainActivity : Activity() {
                         try { setImageDrawable(packageManager.getApplicationIcon(items[pos].first)) }
                         catch (_: Exception) {}
                     })
-                    row.addView(TextView(this@MainActivity).apply {
-                        text = items[pos].second; textSize = 16f; setPadding(dp(12), 0, 0, 0); font?.let { typeface = it }
+                    // 名稱＋package 一起顯示，核對是否選到 Muse 本體（v1.1.2）
+                    val texts = LinearLayout(this@MainActivity).apply {
+                        orientation = LinearLayout.VERTICAL; setPadding(dp(12), 0, 0, 0) }
+                    texts.addView(TextView(this@MainActivity).apply {
+                        text = if (items[pos].second.equals("Muse", true))
+                            "${items[pos].second}（Muse 本體）" else items[pos].second
+                        textSize = 16f; font?.let { typeface = it }
                     })
+                    texts.addView(TextView(this@MainActivity).apply {
+                        text = items[pos].first; textSize = 12f; font?.let { typeface = it }
+                    })
+                    row.addView(texts)
                     return row
                 }
             }
@@ -485,8 +511,10 @@ class MainActivity : Activity() {
             "電池最佳化忽略 ${mark(battery)}　通知存取 ${mark(isNotificationListenerEnabled())}\n" +
             "桌寵狀態：${if (PetService.isRunning) "執行中" else "未啟動"}　" +
             "目前服裝：${repo.outfitInfo(Prefs.outfit(prefs)).displayName}\n" +
-            "通知監聽連上：${fmtTime(Prefs.notifyListenerConnectedAt(prefs))}　" +
-            "上一則來源通知：${fmtTime(Prefs.notifyLastEventAt(prefs))}（$lastResult）"
+            "通知監聽連上：${fmtTime(Prefs.notifyListenerConnectedAt(prefs))}\n" +
+            "設定來源：${Prefs.notifySourcePackage(prefs).ifEmpty { "未設定" }}\n" +
+            "最近收到通知：${Prefs.notifyLastPackage(prefs).ifEmpty { "無" }}　" +
+            "${fmtTime(Prefs.notifyLastEventAt(prefs))}（$lastResult）"
     }
 
     private fun isNotificationListenerEnabled(): Boolean {
