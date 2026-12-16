@@ -1,0 +1,103 @@
+package com.annapet
+
+import android.content.Context
+import android.content.SharedPreferences
+
+/** 所有使用者設定集中在這裡，MainActivity 與 PetService 共用同一份。 */
+object Prefs {
+    private const val NAME = "pet_prefs"
+
+    fun of(context: Context): SharedPreferences =
+        context.getSharedPreferences(NAME, Context.MODE_PRIVATE)
+
+    // 角色大小：0=小 1=中 2=大
+    fun sizeIndex(p: SharedPreferences) = p.getInt("size_index", 1)
+    fun setSizeIndex(p: SharedPreferences, v: Int) = p.edit().putInt("size_index", v).apply()
+
+    /** 角色寬度 dp；高度固定為寬度 * 1.5（素材 512x768） */
+    fun petWidthDp(p: SharedPreferences): Int = when (sizeIndex(p)) {
+        0 -> 110
+        2 -> 200
+        else -> 150
+    }
+
+    fun alphaPercent(p: SharedPreferences) = p.getInt("alpha_percent", 100).coerceIn(30, 100)
+    fun setAlphaPercent(p: SharedPreferences, v: Int) =
+        p.edit().putInt("alpha_percent", v.coerceIn(30, 100)).apply()
+
+    fun wanderEnabled(p: SharedPreferences) = p.getBoolean("wander", true)
+    fun setWanderEnabled(p: SharedPreferences, v: Boolean) = p.edit().putBoolean("wander", v).apply()
+
+    // 對話頻率：0=安靜 1=普通 2=吵鬧
+    fun talkFrequency(p: SharedPreferences) = p.getInt("talk_freq", 1)
+    fun setTalkFrequency(p: SharedPreferences, v: Int) = p.edit().putInt("talk_freq", v).apply()
+
+    fun outfit(p: SharedPreferences): String = p.getString("outfit", "default") ?: "default"
+    fun setOutfit(p: SharedPreferences, name: String, manual: Boolean) {
+        val e = p.edit().putString("outfit", name)
+        if (manual) {
+            // 手動換裝優先於自動換裝，直到下一個整點（時段切換點的近似）
+            val now = System.currentTimeMillis()
+            val nextHour = (now / 3_600_000L + 1) * 3_600_000L
+            e.putLong("manual_outfit_until", nextHour)
+        }
+        e.apply()
+    }
+    fun manualOutfitUntil(p: SharedPreferences) = p.getLong("manual_outfit_until", 0L)
+
+    fun autoOutfitEnabled(p: SharedPreferences) = p.getBoolean("auto_outfit", false)
+    fun setAutoOutfitEnabled(p: SharedPreferences, v: Boolean) =
+        p.edit().putBoolean("auto_outfit", v).apply()
+
+    // 台詞包選擇："all" = 全部混用，否則為檔名（不含路徑）
+    fun dialoguePack(p: SharedPreferences): String = p.getString("dialogue_pack", "all") ?: "all"
+    fun setDialoguePack(p: SharedPreferences, v: String) =
+        p.edit().putString("dialogue_pack", v).apply()
+
+    // 本體通知連動
+    fun notifyLinkEnabled(p: SharedPreferences) = p.getBoolean("notify_link", false)
+    fun setNotifyLinkEnabled(p: SharedPreferences, v: Boolean) =
+        p.edit().putBoolean("notify_link", v).apply()
+
+    /** 只處理這個 package 的通知；空白 = 不處理任何通知。素材方整合時填 Muse App 的 package name。 */
+    fun notifySourcePackage(p: SharedPreferences): String =
+        (p.getString("notify_source_package", "") ?: "").trim()
+    fun setNotifySourcePackage(p: SharedPreferences, v: String) =
+        p.edit().putString("notify_source_package", v.trim()).apply()
+
+    fun notifySticker(p: SharedPreferences): String =
+        (p.getString("notify_sticker", "excited") ?: "excited").trim().ifEmpty { "excited" }
+    fun setNotifySticker(p: SharedPreferences, v: String) =
+        p.edit().putString("notify_sticker", v.trim()).apply()
+
+    fun notifyShowSeconds(p: SharedPreferences) = p.getInt("notify_show_sec", 15).coerceIn(3, 60)
+    fun setNotifyShowSeconds(p: SharedPreferences, v: Int) =
+        p.edit().putInt("notify_show_sec", v.coerceIn(3, 60)).apply()
+
+    // 位置記憶
+    fun petX(p: SharedPreferences) = p.getInt("pet_x", -1)
+    fun petY(p: SharedPreferences) = p.getInt("pet_y", -1)
+    fun setPetPosition(p: SharedPreferences, x: Int, y: Int) =
+        p.edit().putInt("pet_x", x).putInt("pet_y", y).apply()
+
+    fun petName(p: SharedPreferences): String =
+        (p.getString("pet_name", "") ?: "").trim().ifEmpty { "小山杏奈" }
+    fun setPetName(p: SharedPreferences, v: String) =
+        p.edit().putString("pet_name", v.trim()).apply()
+    fun themeIndex(p: SharedPreferences) = p.getInt("theme_index", 0).coerceIn(0, 9)
+    fun setThemeIndex(p: SharedPreferences, v: Int) =
+        p.edit().putInt("theme_index", v.coerceIn(0, 9)).apply()
+    /** true=懸停（預設，拖到哪停哪）；false=重力落下 */
+    fun hoverMode(p: SharedPreferences) = p.getBoolean("hover_mode", true)
+    fun setHoverMode(p: SharedPreferences, v: Boolean) =
+        p.edit().putBoolean("hover_mode", v).apply()
+
+    fun hidden(p: SharedPreferences) = p.getBoolean("hidden", false)
+    fun setHidden(p: SharedPreferences, v: Boolean) = p.edit().putBoolean("hidden", v).apply()
+
+    // 情境台詞冷卻（每情境至少 1 小時）
+    fun lastContextAt(p: SharedPreferences, context: String) =
+        p.getLong("ctx_last_$context", 0L)
+    fun setLastContextAt(p: SharedPreferences, context: String, at: Long) =
+        p.edit().putLong("ctx_last_$context", at).apply()
+}

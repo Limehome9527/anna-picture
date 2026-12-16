@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 與 app_icon.png 的粉嫩底色一致；adaptive icon 裁切時不露邊 -->
+    <color name="ic_launcher_background">#FFE4EC</color>
+</resources>

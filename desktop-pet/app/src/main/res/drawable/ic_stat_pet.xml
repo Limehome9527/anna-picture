@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 通知列小圖示：單色剪影（Android 通知圖示規範只吃 alpha） -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M12,2C7.6,2 4,5.6 4,10c0,1.5 0.4,2.9 1.2,4.1L4,21l4.6,-2.3C9.8,19.4 10.9,19.7 12,19.7s2.2,-0.3 3.4,-1L20,21l-1.2,-6.9C19.6,12.9 20,11.5 20,10c0,-4.4 -3.6,-8 -8,-8zM9,11.5c-0.8,0 -1.5,-0.7 -1.5,-1.5S8.2,8.5 9,8.5s1.5,0.7 1.5,1.5S9.8,11.5 9,11.5zM15,11.5c-0.8,0 -1.5,-0.7 -1.5,-1.5S14.2,8.5 15,8.5s1.5,0.7 1.5,1.5S15.8,11.5 15,11.5z" />
+</vector>

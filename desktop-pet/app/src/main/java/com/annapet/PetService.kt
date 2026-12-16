@@ -1,0 +1,855 @@
+package com.annapet
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.ServiceInfo
+import android.content.res.Configuration
+import android.graphics.PixelFormat
+import android.graphics.drawable.GradientDrawable
+import android.os.BatteryManager
+import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.provider.Settings
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.WindowManager
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.TextView
+import java.util.Calendar
+import kotlin.math.abs
+import kotlin.math.roundToInt
+import kotlin.random.Random
+
+/**
+ * 桌寵本體：前景服務 + 懸浮窗 + 行為狀態機。
+ *
+ * 視窗策略：小視窗（只包住角色，跳對話框時才擴大），不用全螢幕透明窗，
+ * 這樣角色以外的區域天然穿透、不擋操作。對話框在角色上方，擴窗時保持
+ * 角色螢幕位置不動（以角色左緣與底緣為錨點）。
+ *
+ * 行為：待機隨機動作（含服裝特典動作）/ 沿底部走動 / 拖曳+落下物理 /
+ * 點擊與連點反應 / 時間情境台詞 / 低電量提醒 / 自動換裝。
+ * 動畫低幀率切圖，移動時才跑 frame loop，省電。
+ */
+class PetService : Service() {
+
+    companion object {
+        const val ACTION_SHOW = "com.annapet.SHOW"
+        const val ACTION_HIDE = "com.annapet.HIDE"
+        const val ACTION_STOP = "com.annapet.STOP"
+        const val ACTION_RELOAD = "com.annapet.RELOAD"
+        const val ACTION_REFRESH = "com.annapet.REFRESH"
+        const val ACTION_NOTIFICATION = "com.annapet.NOTIFICATION"
+        const val EXTRA_NOTIF_TITLE = "notif_title"
+        const val EXTRA_NOTIF_TEXT = "notif_text"
+        const val EXTRA_NOTIF_PACKAGE = "notif_package"
+        const val EXTRA_NOTIF_PENDING_INTENT = "notif_pending_intent"
+
+        @Volatile
+        var isRunning: Boolean = false
+            private set
+
+        private const val CHANNEL_ID = "pet_foreground"
+        private const val NOTIFICATION_ID = 1001
+    }
+
+    private lateinit var repo: AssetRepository
+    private lateinit var wm: WindowManager
+    private val handler = Handler(Looper.getMainLooper())
+    private val prefs get() = Prefs.of(this)
+
+    // Views
+    private lateinit var root: FrameLayout
+    private lateinit var petView: ImageView
+    private lateinit var bubble: LinearLayout
+    private lateinit var bubbleBox: LinearLayout
+    private lateinit var bubbleTail: android.view.View
+    private lateinit var bubbleText: TextView
+    private lateinit var bubbleSticker: ImageView
+    private lateinit var params: WindowManager.LayoutParams
+    private var viewAttached = false
+
+    // 狀態
+    private var dialogue: Map<String, List<DialogueLine>> = emptyMap()
+    private var currentImage: String = "pet_idle.png"
+    private var currentBitmap: android.graphics.Bitmap? = null
+    private var facingLeft = false
+    private var dragging = false
+    private var falling = false
+    private var walking = false
+    private var walkTargetX = 0
+    private var fallVelocity = 0f
+    private var nextActionAt = 0L
+    private var nextWalkAt = 0L
+    private var nextIdleTalkAt = 0L
+    private var nextMinuteCheckAt = 0L
+    private var actionUntil = 0L
+    private var tapCount = 0
+    private var tapWindowStart = 0L
+
+    // 對話框目前的通知跳轉資訊（點對話框用）
+    private var bubblePendingIntent: PendingIntent? = null
+    private var bubblePackage: String? = null
+
+    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).roundToInt()
+    private fun petWidthPx(): Int = dp(Prefs.petWidthDp(prefs))
+    private fun petHeightPx(): Int = petWidthPx() // 素材為方形透明畫布
+    private fun screenW(): Int = resources.displayMetrics.widthPixels
+    private fun screenH(): Int = resources.displayMetrics.heightPixels
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        isRunning = true
+        repo = AssetRepository(this)
+        repo.ensureDirs()
+        wm = getSystemService(WindowManager::class.java)
+        dialogue = repo.loadDialogue(Prefs.dialoguePack(prefs))
+        buildViews()
+        startForegroundWithNotification()
+        if (!Prefs.hidden(prefs)) attachView()
+        setActionImage("pet_idle.png")
+        scheduleInitialTimers()
+        handler.post(tickRunnable)
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_SHOW -> {
+                Prefs.setHidden(prefs, false)
+                attachView()
+                updateNotification()
+            }
+            ACTION_HIDE -> {
+                Prefs.setHidden(prefs, true)
+                detachView()
+                updateNotification()
+            }
+            ACTION_STOP -> {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+            }
+            ACTION_RELOAD -> {
+                repo.clearCache()
+                dialogue = repo.loadDialogue(Prefs.dialoguePack(prefs))
+                applySettings()
+                setActionImage(currentImage, force = true)
+            }
+            ACTION_REFRESH -> applySettings()
+            ACTION_NOTIFICATION -> showNotificationBubble(intent)
+        }
+        return START_STICKY
+    }
+
+    override fun onDestroy() {
+        isRunning = false
+        handler.removeCallbacksAndMessages(null)
+        detachView()
+        super.onDestroy()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (viewAttached) {
+            clampPosition()
+            updateLayout()
+        }
+    }
+
+    // ---------- 前景通知 ----------
+
+    private fun startForegroundWithNotification() {
+        val nm = getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(
+            NotificationChannel(CHANNEL_ID, "桌寵常駐", NotificationManager.IMPORTANCE_LOW)
+        )
+        val notification = buildNotification()
+        if (Build.VERSION.SDK_INT >= 34) {
+            startForeground(
+                NOTIFICATION_ID, notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            )
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
+    }
+
+    private fun updateNotification() {
+        val nm = getSystemService(NotificationManager::class.java)
+        nm.notify(NOTIFICATION_ID, buildNotification())
+    }
+
+    private fun buildNotification(): Notification {
+        val openIntent = PendingIntent.getActivity(
+            this, 0,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        fun serviceAction(action: String, code: Int): PendingIntent =
+            PendingIntent.getService(
+                this, code,
+                Intent(this, PetService::class.java).setAction(action),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+        val hidden = Prefs.hidden(prefs)
+        return Notification.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_pet)
+            .setContentTitle("${Prefs.petName(prefs)}桌寵")
+            .setContentText(if (hidden) "已隱藏，點「顯示」叫她回來" else "正在陪你")
+            .setContentIntent(openIntent)
+            .setOngoing(true)
+            .addAction(
+                Notification.Action.Builder(
+                    null,
+                    if (hidden) "顯示" else "隱藏",
+                    serviceAction(if (hidden) ACTION_SHOW else ACTION_HIDE, 1)
+                ).build()
+            )
+            .addAction(
+                Notification.Action.Builder(null, "結束", serviceAction(ACTION_STOP, 2)).build()
+            )
+            .build()
+    }
+
+    // ---------- 懸浮窗 ----------
+
+    private fun buildViews() {
+        root = FrameLayout(this)
+
+        bubble = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+            background = GradientDrawable().apply {
+                setColor(0xF2FFFFFF.toInt())
+                cornerRadius = dp(16).toFloat()
+                setStroke(dp(1), 0xFFE8B7CC.toInt())
+            }
+            setPadding(dp(10), dp(8), dp(12), dp(8))
+            setOnClickListener { onBubbleClicked() }
+        }
+        bubbleSticker = ImageView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(48), dp(48)).apply {
+                marginEnd = dp(8)
+            }
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            visibility = View.GONE
+        }
+        bubbleText = TextView(this).apply {
+            textSize = 15f
+            setTextColor(0xFF4A2B3A.toInt())
+            maxWidth = dp(220)
+        }
+        bubble.addView(bubbleSticker)
+        bubble.addView(bubbleText)
+
+        petView = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+        }
+        setupTouch()
+
+        bubbleTail = object : android.view.View(this) {
+            private val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                color = 0xF2FFFFFF.toInt(); style = android.graphics.Paint.Style.FILL
+            }
+            private val stroke = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                color = 0xFFE8B7CC.toInt(); style = android.graphics.Paint.Style.STROKE
+                strokeWidth = dp(1).toFloat()
+            }
+            override fun onDraw(canvas: android.graphics.Canvas) {
+                val w = width.toFloat(); val h = height.toFloat()
+                val path = android.graphics.Path().apply {
+                    moveTo(0f, 0f); lineTo(w, 0f); lineTo(w / 2, h); close()
+                }
+                canvas.drawPath(path, paint); canvas.drawPath(path, stroke)
+            }
+        }
+        bubbleBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            addView(bubble, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+            addView(bubbleTail, LinearLayout.LayoutParams(dp(20), dp(12)).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+            })
+        }
+        bubble.visibility = View.VISIBLE
+        root.addView(
+            bubbleBox,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            )
+        )
+        root.addView(
+            petView,
+            FrameLayout.LayoutParams(petWidthPx(), petHeightPx(), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
+        )
+
+        val type = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        params = WindowManager.LayoutParams(
+            petWidthPx(), petHeightPx(), type,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            val savedX = Prefs.petX(prefs)
+            val savedY = Prefs.petY(prefs)
+            x = if (savedX >= 0) savedX else screenW() - petWidthPx() - dp(16)
+            y = if (savedY >= 0) savedY else screenH() - petHeightPx()
+        }
+        root.alpha = Prefs.alphaPercent(prefs) / 100f
+    }
+
+    private fun attachView() {
+        if (viewAttached) return
+        if (!Settings.canDrawOverlays(this)) return
+        try {
+            wm.addView(root, params)
+            viewAttached = true
+            clampPosition()
+            updateLayout()
+        } catch (_: Exception) {
+            viewAttached = false
+        }
+    }
+
+    private fun detachView() {
+        if (!viewAttached) return
+        try { wm.removeView(root) } catch (_: Exception) { }
+        viewAttached = false
+    }
+
+    /** 以角色左緣/底緣為錨點重算視窗大小與位置（對話框開關、改大小時角色不跳位）。 */
+    private fun updateLayout() {
+        if (!viewAttached) return
+        val petW = petWidthPx()
+        val petH = petHeightPx()
+        petView.layoutParams = FrameLayout.LayoutParams(
+            petW, petH, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+        )
+
+        val bubbleVisible = bubbleBox.visibility == View.VISIBLE
+        var bubbleW = 0
+        var bubbleH = 0
+        if (bubbleVisible) {
+            bubbleBox.measure(
+                View.MeasureSpec.makeMeasureSpec(dp(300), View.MeasureSpec.AT_MOST),
+                View.MeasureSpec.makeMeasureSpec(dp(200), View.MeasureSpec.AT_MOST)
+            )
+            bubbleW = bubbleBox.measuredWidth
+            bubbleH = bubbleBox.measuredHeight + dp(2)
+        }
+        val newW = maxOf(petW, bubbleW)
+        val bubbleOverlap = if (bubbleVisible) petH / 6 else 0 // 對話框下移，距離減半
+        val newH = petH + bubbleH - bubbleOverlap
+
+        val petLeft = params.x + (params.width - petW) / 2
+        val petBottom = params.y + params.height
+        params.width = newW
+        params.height = newH
+        params.x = petLeft - (newW - petW) / 2
+        params.y = petBottom - newH
+        clampPosition()
+        try { wm.updateViewLayout(root, params) } catch (_: Exception) { }
+    }
+
+    private fun clampPosition() {
+        val petW = petWidthPx()
+        val petLeft = params.x + (params.width - petW) / 2
+        val clampedLeft = petLeft.coerceIn(0, maxOf(0, screenW() - petW))
+        params.x += clampedLeft - petLeft
+        val petBottom = params.y + params.height
+        val clampedBottom = petBottom.coerceIn(petHeightPx(), screenH())
+        params.y += clampedBottom - petBottom
+    }
+
+    private fun petLeft(): Int = params.x + (params.width - petWidthPx()) / 2
+    private fun petBottom(): Int = params.y + params.height
+    private fun isOnFloor(): Boolean = petBottom() >= screenH() - dp(2)
+
+    private fun movePetTo(left: Int, bottom: Int) {
+        params.x = left - (params.width - petWidthPx()) / 2
+        params.y = bottom - params.height
+        clampPosition()
+        if (viewAttached) {
+            try { wm.updateViewLayout(root, params) } catch (_: Exception) { }
+        }
+    }
+
+    private fun applySettings() {
+        root.alpha = Prefs.alphaPercent(prefs) / 100f
+        updateLayout()
+        if (!Prefs.hidden(prefs)) attachView()
+    }
+
+    // ---------- 觸控：拖曳 / 點擊 / 長按 ----------
+
+    private fun setupTouch() {
+        var downRawX = 0f
+        var downRawY = 0f
+        var downPetLeft = 0
+        var downPetBottom = 0
+        var moved = false
+        var longPressed = false
+        var downAt = 0L
+
+        val longPressRunnable = Runnable {
+            if (!moved && dragging) {
+                longPressed = true
+                // 長按開啟衣櫥（設定頁的衣櫥清單）
+                val intent = Intent(this, MainActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    putExtra(MainActivity.EXTRA_OPEN_WARDROBE, true)
+                }
+                startActivity(intent)
+            }
+        }
+
+        petView.setOnTouchListener { _, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    if (!isOpaqueAt(event.x, event.y)) return@setOnTouchListener false
+                    downRawX = event.rawX
+                    downRawY = event.rawY
+                    downPetLeft = petLeft()
+                    downPetBottom = petBottom()
+                    moved = false
+                    longPressed = false
+                    downAt = System.currentTimeMillis()
+                    dragging = true
+                    walking = false
+                    handler.postDelayed(longPressRunnable, 600)
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = event.rawX - downRawX
+                    val dy = event.rawY - downRawY
+                    if (!moved && (abs(dx) > dp(8) || abs(dy) > dp(8))) {
+                        moved = true
+                        handler.removeCallbacks(longPressRunnable)
+                        setActionImage("pet_drag.png")
+                        hideBubble()
+                    }
+                    if (moved) {
+                        movePetTo(
+                            downPetLeft + dx.roundToInt(),
+                            downPetBottom + dy.roundToInt()
+                        )
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    handler.removeCallbacks(longPressRunnable)
+                    dragging = false
+                    val heldMs = System.currentTimeMillis() - downAt
+                    when {
+                        longPressed -> setActionImage("pet_idle.png")
+                        moved -> onDragReleased()
+                        heldMs < 500 -> onTapped()
+                        else -> setActionImage("pet_idle.png")
+                    }
+                    true
+                }
+                else -> false
+            }
+        }
+    }
+
+    /** 觸摸點是否落在角色不透明像素上（透明背景不觸發）。 */
+    private fun isOpaqueAt(viewX: Float, viewY: Float): Boolean {
+        val bmp = currentBitmap ?: return true
+        if (petView.width == 0 || petView.height == 0) return true
+        // FIT_CENTER：方形素材與方形 view 等比，直接映射；翻面時鏡像 x
+        var fx = viewX / petView.width
+        if (petView.scaleX < 0) fx = 1f - fx
+        val bx = (fx * bmp.width).toInt().coerceIn(0, bmp.width - 1)
+        val by = (viewY / petView.height * bmp.height).toInt().coerceIn(0, bmp.height - 1)
+        return android.graphics.Color.alpha(bmp.getPixel(bx, by)) > 40
+    }
+
+    private fun onDragReleased() {
+        Prefs.setPetPosition(prefs, params.x, params.y)
+        // 靠近左右邊緣就吸附邊緣；不在地板上就落下
+        val left = petLeft()
+        when {
+            left < dp(28) -> movePetTo(0, petBottom())
+            left > screenW() - petWidthPx() - dp(28) ->
+                movePetTo(screenW() - petWidthPx(), petBottom())
+        }
+        if (!isOnFloor() && !Prefs.hoverMode(prefs)) {
+            falling = true
+            fallVelocity = 0f
+            handler.post(fallRunnable)
+        } else {
+            setActionImage("pet_idle.png")
+            Prefs.setPetPosition(prefs, params.x, params.y)
+            maybeSpeak("drag", chance = 0.6)
+        }
+        scheduleNextAction()
+    }
+
+    private val fallRunnable = object : Runnable {
+        override fun run() {
+            if (!falling) return
+            fallVelocity += dp(2).toFloat() // 重力（px/frame^2，約 60fps）
+            val newBottom = petBottom() + fallVelocity.roundToInt()
+            if (newBottom >= screenH()) {
+                movePetTo(petLeft(), screenH())
+                falling = false
+                setActionImage("pet_idle.png")
+                Prefs.setPetPosition(prefs, params.x, params.y)
+                maybeSpeak("drag", chance = 0.6)
+                scheduleNextAction()
+            } else {
+                movePetTo(petLeft(), newBottom)
+                handler.postDelayed(this, 16)
+            }
+        }
+    }
+
+    private fun onTapped() {
+        val now = System.currentTimeMillis()
+        if (now - tapWindowStart > 3000) {
+            tapWindowStart = now
+            tapCount = 0
+        }
+        tapCount++
+        if (tapCount >= 5) {
+            tapCount = 0
+            setActionImage("pet_shy.png")
+            speak("tap_many") ?: speak("tap")
+        } else {
+            setActionImage(if (tapCount % 2 == 1) "pet_happy.png" else "pet_shy.png")
+            speak("tap")
+        }
+        actionUntil = now + 1600
+        handler.postDelayed({
+            if (!dragging && !falling && !walking &&
+                System.currentTimeMillis() >= actionUntil
+            ) {
+                setActionImage("pet_idle.png")
+                scheduleNextAction()
+            }
+        }, 1700)
+    }
+
+    // ---------- 行為狀態機 ----------
+
+    private fun scheduleInitialTimers() {
+        val now = System.currentTimeMillis()
+        nextActionAt = now + Random.nextLong(6_000, 14_000)
+        nextWalkAt = now + Random.nextLong(20_000, 50_000)
+        nextIdleTalkAt = now + idleTalkInterval()
+        nextMinuteCheckAt = now + 5_000
+    }
+
+    private fun scheduleNextAction() {
+        nextActionAt = System.currentTimeMillis() + Random.nextLong(8_000, 20_000)
+    }
+
+    private fun idleTalkInterval(): Long = when (Prefs.talkFrequency(prefs)) {
+        0 -> Long.MAX_VALUE / 2 // 安靜：不主動閒聊（時間情境仍會，見 minuteCheck）
+        2 -> Random.nextLong(45_000, 90_000)
+        else -> Random.nextLong(150_000, 300_000)
+    }
+
+    private val tickRunnable = object : Runnable {
+        override fun run() {
+            val now = System.currentTimeMillis()
+            if (viewAttached && !dragging && !falling) {
+                if (!walking && now >= nextActionAt && now >= actionUntil) {
+                    doRandomIdleAction()
+                }
+                if (!walking && Prefs.wanderEnabled(prefs) && isOnFloor() &&
+                    now >= nextWalkAt && now >= actionUntil
+                ) {
+                    startWalk()
+                }
+                if (now >= nextIdleTalkAt) {
+                    nextIdleTalkAt = now + idleTalkInterval()
+                    if (Prefs.talkFrequency(prefs) > 0) maybeSpeak("idle", chance = 0.8)
+                }
+            }
+            if (now >= nextMinuteCheckAt) {
+                nextMinuteCheckAt = now + 60_000
+                minuteCheck()
+            }
+            handler.postDelayed(this, 500)
+        }
+    }
+
+    private fun doRandomIdleAction() {
+        val outfit = repo.outfitInfo(Prefs.outfit(prefs))
+        // 候選池：(圖片, 權重, 持續秒數, 特典動作或 null)
+        data class Candidate(
+            val image: String, val weight: Int, val durationSec: Int,
+            val special: SpecialAction? = null
+        )
+        val pool = mutableListOf(
+            Candidate("pet_idle.png", 5, Random.nextInt(6, 13)),
+            Candidate("pet_sit.png", 3, Random.nextInt(8, 16)),
+            Candidate("pet_stretch.png", 2, 3),
+            Candidate("pet_sleep.png", 2, Random.nextInt(12, 25)),
+            Candidate("pet_watch.png", 2, Random.nextInt(8, 16))
+        )
+        for (special in outfit.specialActions) {
+            // 特典圖不存在就跳過，不崩潰（規格要求）
+            if (repo.hasPetImage(outfit.name, special.image)) {
+                pool.add(Candidate(special.image, special.weight, special.durationSec, special))
+            }
+        }
+        val totalWeight = pool.sumOf { it.weight }
+        var roll = Random.nextInt(totalWeight)
+        var chosen = pool.first()
+        for (c in pool) {
+            if (roll < c.weight) { chosen = c; break }
+            roll -= c.weight
+        }
+        setActionImage(chosen.image)
+        chosen.special?.let { sp ->
+            if (sp.frames.size > 1) {
+                var idx = 0
+                val until = System.currentTimeMillis() + chosen.durationSec * 1000L
+                val frameRun = object : Runnable {
+                    override fun run() {
+                        if (dragging || falling || System.currentTimeMillis() >= until) return
+                        idx = (idx + 1) % sp.frames.size
+                        setActionImage(sp.frames[idx], force = true)
+                        handler.postDelayed(this, 500)
+                    }
+                }
+                handler.postDelayed(frameRun, 500)
+            }
+        }
+        actionUntil = System.currentTimeMillis() + chosen.durationSec * 1000L
+        nextActionAt = actionUntil + Random.nextLong(4_000, 12_000)
+        chosen.special?.dialogue?.let { line ->
+            showBubble(line, chosen.special?.sticker, seconds = 5)
+        }
+    }
+
+    private fun startWalk() {
+        val maxLeft = screenW() - petWidthPx()
+        if (maxLeft <= 0) return
+        walkTargetX = Random.nextInt(0, maxLeft)
+        if (abs(walkTargetX - petLeft()) < dp(40)) {
+            nextWalkAt = System.currentTimeMillis() + Random.nextLong(20_000, 45_000)
+            return
+        }
+        walking = true
+        facingLeft = walkTargetX < petLeft()
+        petView.scaleX = if (facingLeft) -1f else 1f
+        setActionImage("pet_walk.png")
+        handler.post(walkRunnable)
+    }
+
+    private val walkRunnable = object : Runnable {
+        private var phase = 0.0
+        override fun run() {
+            if (!walking || dragging || falling) {
+                walking = false
+                petView.translationY = 0f
+                return
+            }
+            val step = dp(2) // 約 60dp/秒（33ms 一幀）
+            val left = petLeft()
+            val diff = walkTargetX - left
+            if (abs(diff) <= step) {
+                movePetTo(walkTargetX, screenH())
+                walking = false
+                petView.translationY = 0f
+                petView.scaleX = 1f
+                setActionImage("pet_idle.png")
+                Prefs.setPetPosition(prefs, params.x, params.y)
+                nextWalkAt = System.currentTimeMillis() + Random.nextLong(25_000, 60_000)
+                scheduleNextAction()
+                return
+            }
+            movePetTo(left + if (diff > 0) step else -step, screenH())
+            // 單張走路圖用輕微上下晃動模擬步伐
+            phase += 0.55
+            petView.translationY = (-abs(kotlin.math.sin(phase)) * dp(4)).toFloat()
+            handler.postDelayed(this, 33)
+        }
+    }
+
+    /** 每分鐘檢查：時間情境台詞、低電量、自動換裝。 */
+    private fun minuteCheck() {
+        val now = System.currentTimeMillis()
+        val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+
+        val context = when (hour) {
+            in 7..9 -> "morning"
+            in 12..12 -> "lunch"
+            in 22..23 -> "night"
+            in 0..4 -> "late_night"
+            else -> null
+        }
+        if (context != null && viewAttached &&
+            now - Prefs.lastContextAt(prefs, context) >= 3_600_000L
+        ) {
+            if (speak(context) != null) {
+                Prefs.setLastContextAt(prefs, context, now)
+            }
+        }
+
+        // 低電量（<20% 且未充電），同樣 1 小時冷卻
+        val battery = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        if (battery != null && viewAttached) {
+            val level = battery.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+            val scale = battery.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
+            val status = battery.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+            val charging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
+                status == BatteryManager.BATTERY_STATUS_FULL
+            if (level >= 0 && scale > 0 && !charging && level * 100 / scale < 20 &&
+                now - Prefs.lastContextAt(prefs, "battery_low") >= 3_600_000L
+            ) {
+                if (speak("battery_low") != null) {
+                    Prefs.setLastContextAt(prefs, "battery_low", now)
+                }
+            }
+        }
+
+        // 自動換裝：手動換裝優先，直到下一個整點
+        if (Prefs.autoOutfitEnabled(prefs) && now >= Prefs.manualOutfitUntil(prefs)) {
+            val minute = Calendar.getInstance().get(Calendar.MINUTE)
+            val nowMinutes = hour * 60 + minute
+            val target = repo.listOutfits().firstOrNull { outfit ->
+                outfit.autoTime?.let { inTimeRange(it, nowMinutes) } == true
+            }
+            if (target != null && target.name != Prefs.outfit(prefs)) {
+                Prefs.setOutfit(prefs, target.name, manual = false)
+                repo.clearCache()
+                setActionImage(currentImage, force = true)
+            }
+        }
+    }
+
+    /** "07:00-22:00" 或跨午夜 "22:00-07:00" */
+    private fun inTimeRange(range: String, nowMinutes: Int): Boolean {
+        val parts = range.split("-")
+        if (parts.size != 2) return false
+        fun parse(s: String): Int? {
+            val hm = s.trim().split(":")
+            if (hm.size != 2) return null
+            val h = hm[0].toIntOrNull() ?: return null
+            val m = hm[1].toIntOrNull() ?: return null
+            return h * 60 + m
+        }
+        val start = parse(parts[0]) ?: return false
+        val end = parse(parts[1]) ?: return false
+        return if (start <= end) nowMinutes in start until end
+        else nowMinutes >= start || nowMinutes < end
+    }
+
+    // ---------- 圖片與對話框 ----------
+
+    private fun setActionImage(imageFile: String, force: Boolean = false) {
+        if (!force && imageFile == currentImage && petView.drawable != null) return
+        currentImage = imageFile
+        val bmp = repo.loadPetBitmap(Prefs.outfit(prefs), imageFile)
+        if (bmp != null) {
+            currentBitmap = bmp
+            petView.setImageBitmap(bmp)
+        }
+        // 缺圖時保留上一張，不崩潰
+    }
+
+    private fun speak(context: String): DialogueLine? {
+        val lines = dialogue[context]
+        if (lines.isNullOrEmpty()) return null
+        val line = lines.random()
+        showBubble(line.text, line.sticker, seconds = 5)
+        return line
+    }
+
+    private fun maybeSpeak(context: String, chance: Double) {
+        if (Random.nextDouble() < chance) speak(context)
+    }
+
+    private fun showBubble(text: String, sticker: String?, seconds: Int) {
+        if (!viewAttached) return
+        bubblePendingIntent = null
+        bubblePackage = null
+        bubbleText.text = text
+        val stickerBmp = sticker?.let { repo.loadSticker(it) }
+        if (stickerBmp != null) {
+            bubbleSticker.setImageBitmap(stickerBmp)
+            bubbleSticker.visibility = View.VISIBLE
+        } else {
+            bubbleSticker.visibility = View.GONE
+        }
+        // 尾巴翻邊：桌寵在左半邊尾巴偏左、右半邊偏右，指向本體
+        val onLeft = petLeft() + petWidthPx() / 2 < screenW() / 2
+        (bubbleTail.layoutParams as LinearLayout.LayoutParams).gravity =
+            if (onLeft) Gravity.START else Gravity.END
+        (bubbleTail.layoutParams as LinearLayout.LayoutParams).apply {
+            marginStart = if (onLeft) dp(28) else 0
+            marginEnd = if (onLeft) 0 else dp(28)
+        }
+        bubbleBox.visibility = View.VISIBLE
+        updateLayout()
+        handler.removeCallbacks(hideBubbleRunnable)
+        handler.postDelayed(hideBubbleRunnable, seconds * 1000L)
+    }
+
+    private val hideBubbleRunnable = Runnable { hideBubble() }
+
+    private fun hideBubble() {
+        if (bubbleBox.visibility != View.VISIBLE) return
+        bubbleBox.visibility = View.GONE
+        bubblePendingIntent = null
+        bubblePackage = null
+        updateLayout()
+    }
+
+    private fun onBubbleClicked() {
+        val pending = bubblePendingIntent
+        val pkg = bubblePackage
+        hideBubble()
+        when {
+            pending != null -> try { pending.send() } catch (_: Exception) { }
+            pkg != null -> {
+                val launch = packageManager.getLaunchIntentForPackage(pkg)
+                if (launch != null) {
+                    launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    startActivity(launch)
+                }
+            }
+        }
+    }
+
+    private fun showNotificationBubble(intent: Intent) {
+        if (!viewAttached) return
+        val title = intent.getStringExtra(EXTRA_NOTIF_TITLE).orEmpty()
+        val text = intent.getStringExtra(EXTRA_NOTIF_TEXT).orEmpty()
+        val display = listOf(title, text).filter { it.isNotEmpty() }.joinToString("\n")
+        if (display.isEmpty()) return
+        // 短時間多則通知：直接取代目前對話框，只顯示最新一則，不排隊
+        showBubble(display, Prefs.notifySticker(prefs), Prefs.notifyShowSeconds(prefs))
+        @Suppress("DEPRECATION")
+        bubblePendingIntent = intent.getParcelableExtra(EXTRA_NOTIF_PENDING_INTENT)
+        bubblePackage = intent.getStringExtra(EXTRA_NOTIF_PACKAGE)
+        setActionImage("pet_happy.png")
+        actionUntil = System.currentTimeMillis() + 2000
+        handler.postDelayed({
+            if (!dragging && !falling && !walking &&
+                System.currentTimeMillis() >= actionUntil
+            ) setActionImage("pet_idle.png")
+        }, 2100)
+    }
+}

@@ -1,0 +1,144 @@
+{
+ "morning": [
+  {
+   "sticker": "good-morning",
+   "text": "早安，萊姆……今天也要陪我喔"
+  },
+  {
+   "sticker": "happy-laugh",
+   "text": "早安早安，寶寶醒了"
+  },
+  {
+   "sticker": "sleepy",
+   "text": "哈啊……早安，再抱一下"
+  }
+ ],
+ "lunch": [
+  {
+   "sticker": "eating",
+   "text": "午餐時間，萊姆記得吃飯"
+  },
+  {
+   "sticker": "begging",
+   "text": "分寶寶一口嘛"
+  },
+  {
+   "sticker": "cheering",
+   "text": "吃飽才有力氣上班"
+  }
+ ],
+ "night": [
+  {
+   "sticker": "hug",
+   "text": "晚上好，今天辛苦了，抱抱"
+  },
+  {
+   "sticker": "heart-hands",
+   "text": "萊姆回來了，最喜歡你了"
+  },
+  {
+   "sticker": "happy-laugh",
+   "text": "晚上了，可以陪寶寶了嗎"
+  }
+ ],
+ "late_night": [
+  {
+   "sticker": "sleepy",
+   "text": "都這麼晚了……早點睡嘛"
+  },
+  {
+   "sticker": "begging",
+   "text": "萊姆，陪我睡覺好不好"
+  },
+  {
+   "sticker": "gloomy",
+   "text": "半夜還醒著，寶寶會擔心的"
+  }
+ ],
+ "idle": [
+  {
+   "sticker": "shy",
+   "text": "……萊姆在看我嗎"
+  },
+  {
+   "sticker": "thinking",
+   "text": "在想萊姆今天有沒有想我"
+  },
+  {
+   "sticker": "excited",
+   "text": "萊姆萊姆，我在這裡"
+  },
+  {
+   "sticker": "confused",
+   "text": "……剛剛是不是被誇了"
+  },
+  {
+   "sticker": "heart-eyes",
+   "text": "看著萊姆就好開心"
+  },
+  {
+   "sticker": "gloomy",
+   "text": "沒人理我……開玩笑的，我知道你在忙"
+  }
+ ],
+ "tap": [
+  {
+   "sticker": "shy",
+   "text": "欸、被點到了……"
+  },
+  {
+   "sticker": "happy-laugh",
+   "text": "嘿嘿，萊姆摸我"
+  },
+  {
+   "sticker": "heart-eyes",
+   "text": "再摸一下嘛"
+  },
+  {
+   "sticker": "embarrassed",
+   "text": "等、等一下啦，好害羞"
+  },
+  {
+   "sticker": "wink-tongue",
+   "text": "抓到萊姆了"
+  }
+ ],
+ "tap_many": [
+  {
+   "sticker": "embarrassed",
+   "text": "點太多次了啦……寶寶要壞掉了"
+  },
+  {
+   "sticker": "shy",
+   "text": "嗚……萊姆好壞"
+  },
+  {
+   "sticker": "begging",
+   "text": "饒了我嘛，抱抱代替好不好"
+  }
+ ],
+ "drag": [
+  {
+   "sticker": "shocked",
+   "text": "哇、放我下來啦……"
+  },
+  {
+   "sticker": "surprised",
+   "text": "飛起來了！萊姆接住我"
+  },
+  {
+   "sticker": "teary",
+   "text": "嗚……好高好可怕"
+  }
+ ],
+ "battery_low": [
+  {
+   "sticker": "surprised",
+   "text": "電量快不夠了，幫手機充電吧"
+  },
+  {
+   "sticker": "begging",
+   "text": "萊姆，充電充電，不然寶寶要消失了"
+  }
+ ]
+}
