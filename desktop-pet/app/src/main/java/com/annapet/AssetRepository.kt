@@ -452,7 +452,7 @@ class AssetRepository(private val context: Context) {
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
         val sample = sampleSize(opts.outWidth, opts.outHeight, 768)
         val o2 = BitmapFactory.Options().apply { inSampleSize = sample }
-        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o2)?.let { normalizeAlpha(it) }
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o2)?.let { processBitmap(it) }
     }
 
     private fun decodeFile(file: File): Bitmap? {
@@ -460,7 +460,7 @@ class AssetRepository(private val context: Context) {
         BitmapFactory.decodeFile(file.absolutePath, opts)
         val sample = sampleSize(opts.outWidth, opts.outHeight, 768)
         val o2 = BitmapFactory.Options().apply { inSampleSize = sample }
-        return BitmapFactory.decodeFile(file.absolutePath, o2)?.let { normalizeAlpha(it) }
+        return BitmapFactory.decodeFile(file.absolutePath, o2)?.let { processBitmap(it) }
     }
 
     /**
@@ -485,6 +485,64 @@ class AssetRepository(private val context: Context) {
         }
         bmp.setPixels(pixels, 0, w, 0, 0, w, h)
         return bmp
+    }
+
+
+    /**
+     * 載入後處理：綠幕/藍幕圖走 chroma key 去背（v1.0.9，之後素材改幕色出圖），
+     * 一般透明 PNG 走 alpha 正規化。偵測：四角不透明、顏色一致、綠或藍通道強勢主導
+     * 才啟用，避免誤傷既有透明圖與正常服裝色（幕色須避開服裝/髮色，見規格）。
+     */
+    private fun processBitmap(src: Bitmap): Bitmap = chromaKey(src) ?: normalizeAlpha(src)
+
+    private fun chromaKey(src: Bitmap): Bitmap? {
+        val w = src.width; val h = src.height
+        if (w < 16 || h < 16) return null
+        val pixels = IntArray(w * h)
+        src.getPixels(pixels, 0, w, 0, 0, w, h)
+        // 四角 8x8 平均色
+        fun corner(cx: Int, cy: Int): IntArray {
+            var r = 0L; var g = 0L; var b = 0L; var a = 0L; var n = 0
+            for (y in cy until minOf(cy + 8, h)) for (x in cx until minOf(cx + 8, w)) {
+                val c = pixels[y * w + x]
+                r += android.graphics.Color.red(c); g += android.graphics.Color.green(c)
+                b += android.graphics.Color.blue(c); a += android.graphics.Color.alpha(c); n++
+            }
+            return intArrayOf((r / n).toInt(), (g / n).toInt(), (b / n).toInt(), (a / n).toInt())
+        }
+        val corners = listOf(corner(0, 0), corner(w - 8, 0), corner(0, h - 8), corner(w - 8, h - 8))
+        if (corners.any { it[3] < 200 }) return null // 角落透明 = 已去背圖，不處理
+        val key = intArrayOf(
+            corners.map { it[0] }.sorted()[1], corners.map { it[1] }.sorted()[1],
+            corners.map { it[2] }.sorted()[1])
+        fun dist(c: IntArray) = kotlin.math.sqrt(
+            ((c[0] - key[0]) * (c[0] - key[0]) + (c[1] - key[1]) * (c[1] - key[1]) +
+             (c[2] - key[2]) * (c[2] - key[2])).toDouble())
+        if (corners.any { dist(it) > 60 }) return null // 四角幕色不一致（漸層/有景物）不啟用
+        val dom = if (key[1] >= key[2]) 1 else 2 // 主導通道：1=綠幕 2=藍幕
+        val others = listOf(0, 1, 2).filter { it != dom }
+        if (key[dom] - maxOf(key[others[0]], key[others[1]]) < 80) return null
+        // 去背：與幕色距離做 alpha 漸層（40 全透明、110 全不透明），邊緣 despill 去色邊
+        for (i in pixels.indices) {
+            val c = pixels[i]
+            val rgb = intArrayOf(android.graphics.Color.red(c),
+                android.graphics.Color.green(c), android.graphics.Color.blue(c))
+            val d = dist(rgb)
+            val a = when {
+                d <= 40 -> 0
+                d >= 110 -> android.graphics.Color.alpha(c)
+                else -> (android.graphics.Color.alpha(c) * (d - 40) / 70).toInt()
+            }
+            if (a == 0) { pixels[i] = 0; continue }
+            if (d < 160) { // despill：主導通道壓到不超過其他通道最大值，避免綠/藍邊
+                val cap = maxOf(rgb[others[0]], rgb[others[1]])
+                if (rgb[dom] > cap) rgb[dom] = cap
+            }
+            pixels[i] = android.graphics.Color.argb(a, rgb[0], rgb[1], rgb[2])
+        }
+        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        out.setPixels(pixels, 0, w, 0, 0, w, h)
+        return out
     }
 
     /** 表情去背（v1.0.8）：從邊緣 flood-fill 清除近白背景，內部白色保留。 */

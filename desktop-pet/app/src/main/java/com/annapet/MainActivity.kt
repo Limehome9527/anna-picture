@@ -257,7 +257,7 @@ class MainActivity : Activity() {
             })
             addView(switchRow("懸停模式（拖到哪停哪；關閉=重力落下）",
                 Prefs.hoverMode(prefs)) { Prefs.setHoverMode(prefs, it) })
-            addView(switchRow("自主走動（在底部時）", Prefs.wanderEnabled(prefs)) {
+            addView(switchRow("自主走動（水平走動，懸停時也會走）", Prefs.wanderEnabled(prefs)) {
                 Prefs.setWanderEnabled(prefs, it) })
             addView(labeledSpinner("對話頻率", listOf("安靜", "普通", "吵鬧"),
                 Prefs.talkFrequency(prefs)) { Prefs.setTalkFrequency(prefs, it) })

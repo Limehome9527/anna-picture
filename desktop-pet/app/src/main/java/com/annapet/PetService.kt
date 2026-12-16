@@ -77,7 +77,7 @@ class PetService : Service() {
     private lateinit var petView: ImageView
     private lateinit var bubble: LinearLayout
     private lateinit var bubbleBox: LinearLayout
-    private lateinit var bubbleTail: android.view.View
+    private lateinit var bubbleDrawable: HandDrawnBubbleDrawable
     private lateinit var bubbleText: TextView
     private lateinit var bubbleSticker: ImageView
     private lateinit var params: WindowManager.LayoutParams
@@ -92,6 +92,9 @@ class PetService : Service() {
     private var falling = false
     private var walking = false
     private var walkTargetX = 0
+    private var walkBottom = 0
+    private var insetsBitmap: android.graphics.Bitmap? = null
+    private var insetsCache = intArrayOf(0,0,0,0) // visible bbox insets L,T,R,B (px in pet view)
     private var fallVelocity = 0f
     private var nextActionAt = 0L
     private var nextWalkAt = 0L
@@ -127,6 +130,12 @@ class PetService : Service() {
         startForegroundWithNotification()
         if (!Prefs.hidden(prefs)) attachView()
         setActionImage("pet_idle.png")
+        // 背景預載點擊/拖曳常用圖，避免首次點擊主執行緒解碼造成閃爍卡頓（v1.0.9）
+        Thread {
+            val outfit = Prefs.outfit(prefs)
+            listOf("pet_happy.png", "pet_shy.png", "pet_drag.png", "pet_walk.png")
+                .forEach { repo.loadPetBitmap(outfit, it) }
+        }.start()
         scheduleInitialTimers()
         handler.post(tickRunnable)
     }
@@ -239,9 +248,10 @@ class PetService : Service() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             visibility = View.GONE
-            // 粉嫩手繪風底圖（程式繪製、可任意拉伸；萊姆手繪原圖未找到，拿到後可換九宮格圖）
-            background = HandDrawnBubbleDrawable(dp(2).toFloat())
-            setPadding(dp(20), dp(14), dp(22), dp(14))
+            // 向量手繪對話框（v1.0.9：尾巴與框同一筆路徑連著下緣畫出，無舊三角形）
+            bubbleDrawable = HandDrawnBubbleDrawable(dp(2).toFloat(), dp(14).toFloat())
+            background = bubbleDrawable
+            setPadding(dp(20), dp(14), dp(22), dp(14) + dp(14))
             setOnClickListener { onBubbleClicked() }
         }
         bubbleSticker = ImageView(this).apply {
@@ -264,30 +274,11 @@ class PetService : Service() {
         }
         setupTouch()
 
-        bubbleTail = object : android.view.View(this) {
-            private val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-                color = 0xFFFFFBF5.toInt(); style = android.graphics.Paint.Style.FILL
-            }
-            private val stroke = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-                color = 0xFF222222.toInt(); style = android.graphics.Paint.Style.STROKE
-                strokeWidth = dp(2).toFloat(); strokeCap = android.graphics.Paint.Cap.ROUND; strokeJoin = android.graphics.Paint.Join.ROUND
-            }
-            override fun onDraw(canvas: android.graphics.Canvas) {
-                val w = width.toFloat(); val h = height.toFloat()
-                val path = android.graphics.Path().apply {
-                    moveTo(1f, 0f); quadTo(w * 0.30f, h * 0.45f, w / 2, h - 1f); quadTo(w * 0.72f, h * 0.42f, w - 1f, 0f); close()
-                }
-                canvas.drawPath(path, paint); canvas.drawPath(path, stroke)
-            }
-        }
         bubbleBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
             addView(bubble, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-            addView(bubbleTail, LinearLayout.LayoutParams(dp(20), dp(12)).apply {
-                gravity = Gravity.CENTER_HORIZONTAL
-            })
         }
         bubble.visibility = View.VISIBLE
         root.addView(
@@ -343,11 +334,15 @@ class PetService : Service() {
         if (!viewAttached) return
         val petW = petWidthPx()
         val petH = petHeightPx()
-        petView.layoutParams = FrameLayout.LayoutParams(
-            petW, petH, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-        )
+        val lp = petView.layoutParams
+        if (lp == null || lp.width != petW || lp.height != petH) {
+            petView.layoutParams = FrameLayout.LayoutParams(
+                petW, petH, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            )
+        }
 
-        val bubbleVisible = bubbleBox.visibility == View.VISIBLE
+        // INVISIBLE = 預先擴窗階段（v1.0.9 防閃移：先擴窗再顯示，避免舊窗內先畫一幀）
+        val bubbleVisible = bubbleBox.visibility != View.GONE
         var bubbleW = 0
         var bubbleH = 0
         if (bubbleVisible) {
@@ -364,27 +359,54 @@ class PetService : Service() {
 
         val petLeft = params.x + (params.width - petW) / 2
         val petBottom = params.y + params.height
+        val old = intArrayOf(params.width, params.height, params.x, params.y)
         params.width = newW
         params.height = newH
         params.x = petLeft - (newW - petW) / 2
         params.y = petBottom - newH
         clampPosition()
-        try { wm.updateViewLayout(root, params) } catch (_: Exception) { }
+        if (!old.contentEquals(intArrayOf(params.width, params.height, params.x, params.y))) {
+            try { wm.updateViewLayout(root, params) } catch (_: Exception) { }
+        }
     }
+
+    /** 目前圖不透明像素 bbox 的四邊透明邊距（pet view px）。素材方形畫布有透明邊，
+     *  邊界以「看得見的角色」為準，透明邊可出螢幕，角色才能真正貼邊（v1.0.9）。 */
+    private fun visibleInsets(): IntArray {
+        val bmp = currentBitmap ?: return intArrayOf(0, 0, 0, 0)
+        if (bmp === insetsBitmap) return insetsCache
+        val w = bmp.width; val h = bmp.height
+        val px = IntArray(w * h); bmp.getPixels(px, 0, w, 0, 0, w, h)
+        var minX = w; var minY = h; var maxX = -1; var maxY = -1
+        for (y in 0 until h) for (x in 0 until w) {
+            if (android.graphics.Color.alpha(px[y * w + x]) > 40) {
+                if (x < minX) minX = x; if (x > maxX) maxX = x
+                if (y < minY) minY = y; if (y > maxY) maxY = y
+            }
+        }
+        insetsCache = if (maxX < 0) intArrayOf(0, 0, 0, 0) else intArrayOf(
+            minX * petWidthPx() / w, minY * petHeightPx() / h,
+            (w - 1 - maxX) * petWidthPx() / w, (h - 1 - maxY) * petHeightPx() / h)
+        insetsBitmap = bmp
+        return insetsCache
+    }
+
+    private fun floorBottom(): Int = screenH() + visibleInsets()[3]
 
     private fun clampPosition() {
         val petW = petWidthPx()
+        val ins = visibleInsets()
         val petLeft = params.x + (params.width - petW) / 2
-        val clampedLeft = petLeft.coerceIn(0, maxOf(0, screenW() - petW))
+        val clampedLeft = petLeft.coerceIn(-ins[0], maxOf(-ins[0], screenW() - petW + ins[2]))
         params.x += clampedLeft - petLeft
         val petBottom = params.y + params.height
-        val clampedBottom = petBottom.coerceIn(petHeightPx(), screenH())
+        val clampedBottom = petBottom.coerceIn(petHeightPx() - ins[1], floorBottom())
         params.y += clampedBottom - petBottom
     }
 
     private fun petLeft(): Int = params.x + (params.width - petWidthPx()) / 2
     private fun petBottom(): Int = params.y + params.height
-    private fun isOnFloor(): Boolean = petBottom() >= screenH() - dp(2)
+    private fun isOnFloor(): Boolean = petBottom() >= floorBottom() - dp(2)
 
     private fun movePetTo(left: Int, bottom: Int) {
         params.x = left - (params.width - petWidthPx()) / 2
@@ -491,9 +513,9 @@ class PetService : Service() {
         // 靠近左右邊緣就吸附邊緣；不在地板上就落下
         val left = petLeft()
         when {
-            left < dp(28) -> movePetTo(0, petBottom())
-            left > screenW() - petWidthPx() - dp(28) ->
-                movePetTo(screenW() - petWidthPx(), petBottom())
+            left < dp(28) - visibleInsets()[0] -> movePetTo(-visibleInsets()[0], petBottom())
+            left > screenW() - petWidthPx() + visibleInsets()[2] - dp(28) ->
+                movePetTo(screenW() - petWidthPx() + visibleInsets()[2], petBottom())
         }
         if (!isOnFloor() && !Prefs.hoverMode(prefs)) {
             falling = true
@@ -512,8 +534,8 @@ class PetService : Service() {
             if (!falling) return
             fallVelocity += dp(2).toFloat() // 重力（px/frame^2，約 60fps）
             val newBottom = petBottom() + fallVelocity.roundToInt()
-            if (newBottom >= screenH()) {
-                movePetTo(petLeft(), screenH())
+            if (newBottom >= floorBottom()) {
+                movePetTo(petLeft(), floorBottom())
                 falling = false
                 setActionImage("pet_idle.png")
                 Prefs.setPetPosition(prefs, params.x, params.y)
@@ -579,7 +601,7 @@ class PetService : Service() {
                 if (!walking && now >= nextActionAt && now >= actionUntil) {
                     doRandomIdleAction()
                 }
-                if (!walking && Prefs.wanderEnabled(prefs) && isOnFloor() &&
+                if (!walking && Prefs.wanderEnabled(prefs) && (isOnFloor() || Prefs.hoverMode(prefs)) &&
                     now >= nextWalkAt && now >= actionUntil
                 ) {
                     startWalk()
@@ -648,9 +670,13 @@ class PetService : Service() {
     }
 
     private fun startWalk() {
-        val maxLeft = screenW() - petWidthPx()
-        if (maxLeft <= 0) return
-        walkTargetX = Random.nextInt(0, maxLeft)
+        // 水平走動（v1.0.9：懸停時在目前高度走，不只地板；範圍以可見角色貼邊為準）
+        val ins = visibleInsets()
+        val minLeft = -ins[0]
+        val maxLeft = screenW() - petWidthPx() + ins[2]
+        if (maxLeft <= minLeft) return
+        walkBottom = petBottom()
+        walkTargetX = Random.nextInt(minLeft, maxLeft)
         if (abs(walkTargetX - petLeft()) < dp(40)) {
             nextWalkAt = System.currentTimeMillis() + Random.nextLong(20_000, 45_000)
             return
@@ -674,7 +700,7 @@ class PetService : Service() {
             val left = petLeft()
             val diff = walkTargetX - left
             if (abs(diff) <= step) {
-                movePetTo(walkTargetX, screenH())
+                movePetTo(walkTargetX, walkBottom)
                 walking = false
                 petView.translationY = 0f
                 petView.scaleX = 1f
@@ -684,7 +710,7 @@ class PetService : Service() {
                 scheduleNextAction()
                 return
             }
-            movePetTo(left + if (diff > 0) step else -step, screenH())
+            movePetTo(left + if (diff > 0) step else -step, walkBottom)
             // 單張走路圖用輕微上下晃動模擬步伐
             phase += 0.55
             petView.translationY = (-abs(kotlin.math.sin(phase)) * dp(4)).toFloat()
@@ -767,7 +793,7 @@ class PetService : Service() {
         if (!force && imageFile == currentImage && petView.drawable != null) return
         currentImage = imageFile
         val bmp = repo.loadPetBitmap(Prefs.outfit(prefs), imageFile)
-        if (bmp != null) {
+        if (bmp != null && bmp !== currentBitmap) {
             currentBitmap = bmp
             petView.setImageBitmap(bmp)
         }
@@ -799,17 +825,12 @@ class PetService : Service() {
             bubbleSticker.visibility = View.GONE
         }
         // 尾巴翻邊：桌寵在左半邊尾巴偏左、右半邊偏右，指向本體
-        val onLeft = petLeft() + petWidthPx() / 2 < screenW() / 2
-        (bubbleTail.layoutParams as LinearLayout.LayoutParams).gravity =
-            if (onLeft) Gravity.START else Gravity.END
-        (bubbleTail.layoutParams as LinearLayout.LayoutParams).apply {
-            marginStart = if (onLeft) dp(28) else 0
-            marginEnd = if (onLeft) 0 else dp(28)
-        }
-        bubbleBox.visibility = View.VISIBLE
-        bubbleBox.requestLayout()
-        root.requestLayout()
+        bubbleDrawable.tailOnLeft = petLeft() + petWidthPx() / 2 < screenW() / 2
+        bubble.invalidate()
+        // 先以 INVISIBLE 量測並擴窗，再顯示（v1.0.9 防點擊閃移：不在舊小窗先畫一幀）
+        bubbleBox.visibility = View.INVISIBLE
         updateLayout()
+        bubbleBox.visibility = View.VISIBLE
         handler.removeCallbacks(hideBubbleRunnable)
         handler.postDelayed(hideBubbleRunnable, seconds * 1000L)
     }
@@ -870,7 +891,11 @@ class PetService : Service() {
 }
 
 /** 粉嫩手繪風對話框底圖：奶油底、粉色微抖描邊、小愛心與星星裝飾，任意尺寸拉伸不糊。 */
-class HandDrawnBubbleDrawable(private val strokeW: Float) : android.graphics.drawable.Drawable() {
+class HandDrawnBubbleDrawable(
+    private val strokeW: Float,
+    private val tailH: Float = 0f
+) : android.graphics.drawable.Drawable() {
+    var tailOnLeft: Boolean = true
     // v1.0.8 向量手繪對話框：黑線微抖、兩側小弧線，隨文字伸縮即時繪製，尾巴不拉歪
     private val fill = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
         color = 0xFFFFFBF5.toInt(); style = android.graphics.Paint.Style.FILL }
@@ -883,7 +908,7 @@ class HandDrawnBubbleDrawable(private val strokeW: Float) : android.graphics.dra
         val b = bounds
         val pad = strokeW * 3f
         val left = b.left + pad; val top = b.top + pad
-        val right = b.right - pad; val bottom = b.bottom - pad
+        val right = b.right - pad; val bottom = b.bottom - pad - tailH
         val r = minOf((bottom - top) * 0.42f, 44f)
         // 微抖圓角框：各邊中點略偏移，模擬手繪
         val path = android.graphics.Path().apply {
@@ -892,7 +917,17 @@ class HandDrawnBubbleDrawable(private val strokeW: Float) : android.graphics.dra
             quadTo(right + 1f, top + 1f, right - 1f, top + r)
             quadTo(right + 1.5f, (top + bottom) / 2, right - 1f, bottom - r)
             quadTo(right - 1f, bottom - 1f, right - r, bottom + 1f)
-            quadTo((left + right) / 2, bottom + 1.5f, left + r, bottom - 1f)
+            // 尾巴連著下緣一筆畫出（v1.0.9）：下緣走到尾巴基部，微抖曲線下探成尖再回下緣
+            run {
+                val tailCx = if (tailOnLeft) left + (right - left) * 0.30f
+                             else left + (right - left) * 0.70f
+                val halfBase = tailH * 0.85f
+                // 目前在右下角往左走：先到尾巴右基部
+                quadTo((right - r + tailCx + halfBase) / 2, bottom + 1.5f, tailCx + halfBase, bottom - 0.5f)
+                quadTo(tailCx + halfBase * 0.35f, bottom + tailH * 0.55f, tailCx, bottom + tailH)
+                quadTo(tailCx - halfBase * 0.45f, bottom + tailH * 0.50f, tailCx - halfBase, bottom - 0.5f)
+                quadTo((tailCx - halfBase + left + r) / 2, bottom + 1.5f, left + r, bottom - 1f)
+            }
             quadTo(left - 1f, bottom - 1f, left + 1f, bottom - r)
             quadTo(left - 1.5f, (top + bottom) / 2, left + 1f, top + r)
             quadTo(left + 1f, top + 1f, left + r, top + 1f)
