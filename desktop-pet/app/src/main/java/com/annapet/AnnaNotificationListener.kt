@@ -42,22 +42,22 @@ class AnnaNotificationListener : NotificationListenerService() {
         // 短時間多則只顯示最新一則（PetService 端直接取代目前對話框，不排隊）。
         val extras = sbn.notification.extras
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
-        // Muse 等 App 常把內容放在 BIG_TEXT / TEXT_LINES / MessagingStyle，只讀 EXTRA_TEXT 會漏
-        var text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
+        // v1.1.0 取通知原文：優先 MessagingStyle 最後一則 / BIG_TEXT（完整內文），
+        // 再退 TEXT_LINES / TEXT / SUB_TEXT，避免只拿到摘要或被台詞取代
+        var text = ""
+        try {
+            @Suppress("DEPRECATION")
+            val arr = extras.getParcelableArray(Notification.EXTRA_MESSAGES)
+            val last = arr?.lastOrNull() as? android.os.Bundle
+            text = last?.getCharSequence("text")?.toString()?.trim().orEmpty()
+        } catch (_: Exception) { }
         if (text.isEmpty()) text = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()?.trim().orEmpty()
         if (text.isEmpty()) {
             @Suppress("DEPRECATION")
             val lines = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
             text = lines?.lastOrNull()?.toString()?.trim().orEmpty()
         }
-        if (text.isEmpty()) {
-            try {
-                @Suppress("DEPRECATION")
-                val arr = extras.getParcelableArray(Notification.EXTRA_MESSAGES)
-                val last = arr?.lastOrNull() as? android.os.Bundle
-                text = last?.getCharSequence("text")?.toString()?.trim().orEmpty()
-            } catch (_: Exception) { }
-        }
+        if (text.isEmpty()) text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
         if (text.isEmpty()) text = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()?.trim().orEmpty()
         if (title.isEmpty() && text.isEmpty()) return
         // 群組摘要且無內文不跳，避免空框

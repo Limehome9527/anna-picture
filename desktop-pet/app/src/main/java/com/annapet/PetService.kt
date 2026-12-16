@@ -107,6 +107,13 @@ class PetService : Service() {
     // 對話框目前的通知跳轉資訊（點對話框用）
     private var bubblePendingIntent: PendingIntent? = null
     private var bubblePackage: String? = null
+    // v1.1.0 角色錨點（螢幕座標）：對話框開關/寬度變化只動視窗與框，人座標固定不被拉走
+    private var anchorLeft = 0
+    private var anchorBottom = 0
+    private var anchorInit = false
+    private var petOffsetX = 0 // 視窗左緣到角色左緣
+    // 通知對話框優先：顯示期間閒置/隨機台詞不得蓋掉通知原文
+    private var notificationBubbleUntil = 0L
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).roundToInt()
     private fun petWidthPx(): Int = dp(Prefs.petWidthDp(prefs))
@@ -249,9 +256,9 @@ class PetService : Service() {
             gravity = Gravity.CENTER_VERTICAL
             visibility = View.GONE
             // 向量手繪對話框（v1.0.9：尾巴與框同一筆路徑連著下緣畫出，無舊三角形）
-            bubbleDrawable = HandDrawnBubbleDrawable(dp(2).toFloat(), dp(14).toFloat())
+            bubbleDrawable = HandDrawnBubbleDrawable(dp(2).toFloat(), dp(7).toFloat()) // v1.1.0 小尾巴
             background = bubbleDrawable
-            setPadding(dp(20), dp(14), dp(22), dp(14) + dp(14))
+            setPadding(dp(20), dp(14), dp(22), dp(14) + dp(7))
             setOnClickListener { onBubbleClicked() }
         }
         bubbleSticker = ImageView(this).apply {
@@ -286,12 +293,12 @@ class PetService : Service() {
             FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                Gravity.TOP or Gravity.START // v1.1.0 不與角色強制置中，offset 由錨點算
             )
         )
         root.addView(
             petView,
-            FrameLayout.LayoutParams(petWidthPx(), petHeightPx(), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
+            FrameLayout.LayoutParams(petWidthPx(), petHeightPx(), Gravity.BOTTOM or Gravity.START)
         )
 
         val type = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
@@ -308,6 +315,9 @@ class PetService : Service() {
             y = if (savedY >= 0) savedY else screenH() - petHeightPx()
         }
         root.alpha = Prefs.alphaPercent(prefs) / 100f
+        anchorLeft = params.x
+        anchorBottom = params.y + petHeightPx()
+        anchorInit = true
     }
 
     private fun attachView() {
@@ -329,19 +339,12 @@ class PetService : Service() {
         viewAttached = false
     }
 
-    /** 以角色左緣/底緣為錨點重算視窗大小與位置（對話框開關、改大小時角色不跳位）。 */
+    /** v1.1.0 以固定錨點重算視窗：框寬變化只改視窗寬與框/人 offset，
+     *  anchorLeft/anchorBottom 不動，框消失人也不跳回。不在此 clamp（避免 insets 變化拉人）。 */
     private fun updateLayout() {
         if (!viewAttached) return
         val petW = petWidthPx()
         val petH = petHeightPx()
-        val lp = petView.layoutParams
-        if (lp == null || lp.width != petW || lp.height != petH) {
-            petView.layoutParams = FrameLayout.LayoutParams(
-                petW, petH, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-            )
-        }
-
-        // INVISIBLE = 預先擴窗階段（v1.0.9 防閃移：先擴窗再顯示，避免舊窗內先畫一幀）
         val bubbleVisible = bubbleBox.visibility != View.GONE
         var bubbleW = 0
         var bubbleH = 0
@@ -354,17 +357,23 @@ class PetService : Service() {
             bubbleH = bubbleBox.measuredHeight + dp(2)
         }
         val newW = maxOf(petW, bubbleW)
-        val bubbleOverlap = if (bubbleVisible) (petH * 105 / 768 - 10).coerceAtLeast(0) else 0 // v1.0.8：尾巴尖距頭頂 10px（頭頂約在素材高 105/768 處）
+        val bubbleOverlap = if (bubbleVisible) (petH * 105 / 768 - 10).coerceAtLeast(0) else 0
         val newH = petH + bubbleH - bubbleOverlap
-
-        val petLeft = params.x + (params.width - petW) / 2
-        val petBottom = params.y + params.height
+        petOffsetX = (newW - petW) / 2
+        val bubbleOffsetX = (newW - bubbleW) / 2
+        petView.layoutParams = FrameLayout.LayoutParams(
+            petW, petH, Gravity.BOTTOM or Gravity.START
+        ).apply { leftMargin = petOffsetX }
+        bubbleBox.layoutParams = FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            Gravity.TOP or Gravity.START
+        ).apply { leftMargin = bubbleOffsetX }
         val old = intArrayOf(params.width, params.height, params.x, params.y)
         params.width = newW
         params.height = newH
-        params.x = petLeft - (newW - petW) / 2
-        params.y = petBottom - newH
-        clampPosition()
+        params.x = anchorLeft - petOffsetX
+        params.y = anchorBottom - newH
         if (!old.contentEquals(intArrayOf(params.width, params.height, params.x, params.y))) {
             try { wm.updateViewLayout(root, params) } catch (_: Exception) { }
         }
@@ -394,24 +403,28 @@ class PetService : Service() {
     private fun floorBottom(): Int = screenH() + visibleInsets()[3]
 
     private fun clampPosition() {
+        if (!anchorInit) return
         val petW = petWidthPx()
         val ins = visibleInsets()
-        val petLeft = params.x + (params.width - petW) / 2
-        val clampedLeft = petLeft.coerceIn(-ins[0], maxOf(-ins[0], screenW() - petW + ins[2]))
-        params.x += clampedLeft - petLeft
-        val petBottom = params.y + params.height
-        val clampedBottom = petBottom.coerceIn(petHeightPx() - ins[1], floorBottom())
-        params.y += clampedBottom - petBottom
+        anchorLeft = anchorLeft.coerceIn(-ins[0], maxOf(-ins[0], screenW() - petW + ins[2]))
+        anchorBottom = anchorBottom.coerceIn(petHeightPx() - ins[1], floorBottom())
+        params.x = anchorLeft - petOffsetX
+        params.y = anchorBottom - params.height
     }
 
-    private fun petLeft(): Int = params.x + (params.width - petWidthPx()) / 2
-    private fun petBottom(): Int = params.y + params.height
+    private fun petLeft(): Int = anchorLeft
+    private fun petBottom(): Int = anchorBottom
     private fun isOnFloor(): Boolean = petBottom() >= floorBottom() - dp(2)
+    private fun savePosition() {
+        Prefs.setPetPosition(prefs, anchorLeft, anchorBottom - petHeightPx())
+    }
 
     private fun movePetTo(left: Int, bottom: Int) {
-        params.x = left - (params.width - petWidthPx()) / 2
-        params.y = bottom - params.height
+        anchorLeft = left
+        anchorBottom = bottom
         clampPosition()
+        params.x = anchorLeft - petOffsetX
+        params.y = anchorBottom - params.height
         if (viewAttached) {
             try { wm.updateViewLayout(root, params) } catch (_: Exception) { }
         }
@@ -509,7 +522,7 @@ class PetService : Service() {
     }
 
     private fun onDragReleased() {
-        Prefs.setPetPosition(prefs, params.x, params.y)
+        savePosition()
         // 靠近左右邊緣就吸附邊緣；不在地板上就落下
         val left = petLeft()
         when {
@@ -523,7 +536,7 @@ class PetService : Service() {
             handler.post(fallRunnable)
         } else {
             setActionImage("pet_idle.png")
-            Prefs.setPetPosition(prefs, params.x, params.y)
+            savePosition()
             maybeSpeak("drag", chance = 0.6)
         }
         scheduleNextAction()
@@ -538,7 +551,7 @@ class PetService : Service() {
                 movePetTo(petLeft(), floorBottom())
                 falling = false
                 setActionImage("pet_idle.png")
-                Prefs.setPetPosition(prefs, params.x, params.y)
+                savePosition()
                 maybeSpeak("drag", chance = 0.6)
                 scheduleNextAction()
             } else {
@@ -665,7 +678,8 @@ class PetService : Service() {
         actionUntil = System.currentTimeMillis() + chosen.durationSec * 1000L
         nextActionAt = actionUntil + Random.nextLong(4_000, 12_000)
         chosen.special?.dialogue?.let { line ->
-            showBubble(line, chosen.special?.sticker, seconds = 5)
+            if (System.currentTimeMillis() >= notificationBubbleUntil)
+                showBubble(line, chosen.special?.sticker, seconds = 5)
         }
     }
 
@@ -705,7 +719,7 @@ class PetService : Service() {
                 petView.translationY = 0f
                 petView.scaleX = 1f
                 setActionImage("pet_idle.png")
-                Prefs.setPetPosition(prefs, params.x, params.y)
+                savePosition()
                 nextWalkAt = System.currentTimeMillis() + Random.nextLong(25_000, 60_000)
                 scheduleNextAction()
                 return
@@ -801,6 +815,8 @@ class PetService : Service() {
     }
 
     private fun speak(context: String): DialogueLine? {
+        // 通知框顯示期間不准台詞蓋掉通知原文（v1.1.0）
+        if (System.currentTimeMillis() < notificationBubbleUntil) return null
         val lines = dialogue[context]
         if (lines.isNullOrEmpty()) return null
         val line = lines.random()
@@ -812,7 +828,7 @@ class PetService : Service() {
         if (Random.nextDouble() < chance) speak(context)
     }
 
-    private fun showBubble(text: String, sticker: String?, seconds: Int) {
+    private fun showBubble(text: String, sticker: String?, seconds: Int, isNotification: Boolean = false) {
         if (!viewAttached) return
         bubblePendingIntent = null
         bubblePackage = null
@@ -831,6 +847,8 @@ class PetService : Service() {
         bubbleBox.visibility = View.INVISIBLE
         updateLayout()
         bubbleBox.visibility = View.VISIBLE
+        if (isNotification) notificationBubbleUntil =
+            System.currentTimeMillis() + seconds * 1000L
         handler.removeCallbacks(hideBubbleRunnable)
         handler.postDelayed(hideBubbleRunnable, seconds * 1000L)
     }
@@ -839,6 +857,7 @@ class PetService : Service() {
 
     private fun hideBubble() {
         if (bubbleBox.visibility != View.VISIBLE) return
+        notificationBubbleUntil = 0L
         bubbleBox.visibility = View.GONE
         bubblePendingIntent = null
         bubblePackage = null
@@ -874,10 +893,11 @@ class PetService : Service() {
     private fun showNotificationBubble(title: String, text: String, pkg: String, pending: PendingIntent?) {
         if (!viewAttached) attachView()
         if (!viewAttached) return
+        // v1.1.0 顯示通知原文（標題+內文），不換成桌寵台詞
         val display = listOf(title, text).filter { it.isNotEmpty() }.joinToString("\n")
         if (display.isEmpty()) return
-        // 短時間多則通知：直接取代目前對話框，只顯示最新一則，不排隊
-        showBubble(display, Prefs.notifySticker(prefs), Prefs.notifyShowSeconds(prefs))
+        showBubble(display, Prefs.notifySticker(prefs), Prefs.notifyShowSeconds(prefs),
+            isNotification = true)
         bubblePendingIntent = pending
         bubblePackage = pkg.ifEmpty { null }
         setActionImage("pet_happy.png")
@@ -921,11 +941,13 @@ class HandDrawnBubbleDrawable(
             run {
                 val tailCx = if (tailOnLeft) left + (right - left) * 0.30f
                              else left + (right - left) * 0.70f
-                val halfBase = tailH * 0.85f
-                // 目前在右下角往左走：先到尾巴右基部
+                val halfBase = tailH * 0.55f // v1.1.0 小尾巴：基部窄、帶弧度微彎（照萊姆手繪）
                 quadTo((right - r + tailCx + halfBase) / 2, bottom + 1.5f, tailCx + halfBase, bottom - 0.5f)
-                quadTo(tailCx + halfBase * 0.35f, bottom + tailH * 0.55f, tailCx, bottom + tailH)
-                quadTo(tailCx - halfBase * 0.45f, bottom + tailH * 0.50f, tailCx - halfBase, bottom - 0.5f)
+                // 右側弧線下探，尖端略偏左形成微彎
+                quadTo(tailCx + halfBase * 0.55f, bottom + tailH * 0.62f,
+                    tailCx - tailH * 0.18f, bottom + tailH)
+                // 左側弧線回下緣，弧度較平
+                quadTo(tailCx - halfBase * 0.72f, bottom + tailH * 0.42f, tailCx - halfBase, bottom - 0.5f)
                 quadTo((tailCx - halfBase + left + r) / 2, bottom + 1.5f, left + r, bottom - 1f)
             }
             quadTo(left - 1f, bottom - 1f, left + 1f, bottom - r)
