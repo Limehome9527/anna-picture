@@ -369,19 +369,23 @@ class PetService : Service() {
         petOffsetX = (newW - petW) / 2
         val bubbleOffsetX = (newW - bubbleW) / 2
         if (bubbleVisible && bubbleW > 0) {
-            // v1.1.3 尾巴朝向（萊姆：v1.1.2 截圖還是沒修）：每次 layout 依錨點即時判定左右，
-            // 不只開框時算一次——走動/拖曳跨過中線也要翻。左側尾巴朝右、右側朝左。
-            // 對齊的是「尾尖」：尾尖勾向該側並切齊頭緣，基部中心往反方向退 lean 距離。
+            // v1.1.4 尾巴朝向與對齊（萊姆定案）：以螢幕中心判斷，人在左邊尾巴朝右、
+            // 右邊朝左；對齊的是「尾尖」但切齊朝向的反側頭緣——朝右切齊頭左緣、
+            // 朝左切齊頭右緣。每次 layout 依錨點即時判定，跨中線即時翻。
+            // 基部中心往朝向的反方向退 lean 距離。
             // 頭半寬約 petW*0.081（素材頭部 x 188..313/512、顯示寬為 petW*2/3 換算）。
             val onRightHalf = anchorLeft + petW / 2 >= screenW() / 2
             bubbleDrawable.tailOnLeft = onRightHalf // 右半朝左、左半朝右
             val headHalf = petW * 0.081f
             val petCenterX = petOffsetX + petW / 2f
             val lean = dp(7) * HandDrawnBubbleDrawable.TAIL_LEAN // 與 drawable 尾尖偏移一致
-            val tipTargetX = if (onRightHalf) petCenterX - headHalf  // 朝左，切齊頭左緣
-                             else petCenterX + headHalf              // 朝右，切齊頭右緣
+            val tipTargetX = if (onRightHalf) petCenterX + headHalf  // 朝左，切齊頭右緣
+                             else petCenterX - headHalf              // 朝右，切齊頭左緣
             val baseCx = tipTargetX + if (onRightHalf) lean else -lean
-            val frac = ((baseCx - bubbleOffsetX) / bubbleW).coerceIn(0.14f, 0.86f)
+            // drawable 內 tailCx = pad + (bubbleW-2*pad)*frac，pad=strokeW(dp2)*3=dp6，
+            // 反推 frac 時計入 pad，尾尖才真的切齊頭緣（不差幾 px）
+            val pad = dp(6).toFloat()
+            val frac = ((baseCx - bubbleOffsetX - pad) / (bubbleW - 2 * pad)).coerceIn(0.14f, 0.86f)
             if (frac != bubbleDrawable.tailCxFraction) {
                 bubbleDrawable.tailCxFraction = frac
             }
@@ -906,8 +910,8 @@ class PetService : Service() {
         } else {
             bubbleSticker.visibility = View.GONE
         }
-        // 尾巴翻邊（v1.1.3）：桌寵在螢幕左側尾巴朝右（尾尖切齊頭右緣），
-        // 在右側尾巴朝左（對齊頭左緣）。tailOnLeft=true 代表尾巴靠左/朝左。
+        // 尾巴翻邊（v1.1.4）：以螢幕中心判斷，桌寵在左側尾巴朝右（尾尖切齊頭左緣），
+        // 在右側尾巴朝左（尾尖切齊頭右緣）。tailOnLeft=true 代表尾巴朝左。
         bubbleDrawable.tailOnLeft = petLeft() + petWidthPx() / 2 >= screenW() / 2
         bubble.invalidate()
         // 先以 INVISIBLE 量測並擴窗，再顯示（v1.0.9 防點擊閃移：不在舊小窗先畫一幀）
@@ -983,7 +987,7 @@ class HandDrawnBubbleDrawable(
     private val tailH: Float = 0f
 ) : android.graphics.drawable.Drawable() {
     var tailOnLeft: Boolean = true // true=尾尖朝左（桌寵在右半）、false=朝右（左半）
-    var tailCxFraction: Float = 0.5f // v1.1.3 基部中心位置，由 PetService 依尾尖切齊頭緣反推
+    var tailCxFraction: Float = 0.5f // 基部中心位置，由 PetService 依尾尖切齊頭緣反推（v1.1.4 朝向反側）
 
     companion object {
         // v1.1.3 尾尖水平偏移 = tailH * TAIL_LEAN。舊版 0.18（約 1dp）幾乎看不出朝向，

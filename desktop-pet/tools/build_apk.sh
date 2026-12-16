@@ -37,8 +37,8 @@ sed 's/<manifest /<manifest package="com.annapet" /' \
     --custom-package com.annapet \
     --min-sdk-version 26 \
     --target-sdk-version 34 \
-    --version-code 14 \
-    --version-name 1.1.3 \
+    --version-code 15 \
+    --version-name 1.1.4 \
     "$BUILD/compiled.zip"
 
 echo "[2/6] javac R.java"
