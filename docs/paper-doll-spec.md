@@ -1,5 +1,9 @@
-# 桌寵紙娃娃規格書 v2.2（唯一規格，取代 v1.6 與高解析流程規格）
+# 桌寵紙娃娃規格書 v2.3（唯一規格，取代 v1.6 與高解析流程規格）
 
+> **v2.3 變更（2026-12-19 主人定案）**：新增第 13 節「同一套衣服換動作」：
+> 服裝基準圖＋IP-Adapter 鎖衣服＋OpenPose 鎖姿勢，所有衣服一律照此，
+> 不再靠圖生圖強度硬湊（ref5 六套實測全數服裝漂移、不可直接用）。
+>
 > **v2.2 變更（2026-12-18 訪客圖實測）**：新增第 11 節「參考圖重繪兩段式流程」：
 > 系統生圖不認識的角色，先用外接電腦把設定做對，再交系統整張重繪統一畫風。
 
@@ -291,3 +295,52 @@ happy 彈跳須錨定雙腳避免漂浮，頻率放慢（idle 約 5 秒一循環
 6. **訓練參數基準**（2026-12-18 實測）：Illustrious-XL、dim 32 / alpha 16、
    lr 1e-4、text encoder 5e-5、batch 2、解析度 832×1216、gradient checkpointing、
    每 2 epoch 存 checkpoint。batch 4＋1024×1536＋無 checkpoint 會爆 32GB 顯存，不要開。
+
+## 13. 同一套衣服換動作：服裝基準＋姿勢鎖定（2026-12-19 主人定案，待外接電腦實測）
+
+提高圖生圖強度換動作會連衣服一起換掉（2026-12-19 00:36 ref5 實測：
+睡衣夏／冬平躺人物與髮色全錯，工匠／獵人髮色偏綠且服裝漂移，
+祭司裙裝變長褲，現代便服最接近但裙子與包也換了；六套皆不可直接用）。
+強度低動作不動、強度高衣服不保，單靠圖生圖強度無解。所有衣服換動作
+一律照下面流程，不再逐套靠強度硬湊：
+
+1. **服裝基準圖**：每套定案衣服先有一張細節最清楚的全身正面站姿圖
+   （無損 PNG），提示詞把顏色、款式、花紋、結構寫具體；挑圖選正反面
+   結構清楚、手不遮衣服、光影均勻者。需要多姿勢時可先出角色三視圖
+   （front / side / back）當參考庫。
+2. **雙重鎖定出動作圖**：
+   - IP-Adapter（SDXL / Illustrious 用 Plus 或 Reference Only）掛基準圖，
+     權重 0.65～0.8，鎖服裝顏色、材質、花紋，不鎖站姿。
+   - ControlNet OpenPose（DWPreprocessor 抓骨架）鎖目標姿勢，權重 0.85～1.0。
+     畫布比例跟姿勢走：躺姿用橫向（如 1216×832、1344×768），
+     直向畫布硬塞躺姿骨架必變形。
+   - 提示詞保留基準圖的服裝描述一個字不改，只換動作詞
+     （lying, on back, lying on bed, from above 等）；
+     負面加 standing, vertical, upright，防 IP-Adapter 把站姿拉回來。
+3. **常見翻車**：躺下像直立貼床＝畫布比例或透視詞不對，改橫圖＋
+   from above（俯視）或 from side（平視側拍），加 pillow / bed sheet
+   等環境詞給重力感；花紋仍跑掉就局部重繪衣服區域，同時開著基準圖
+   IP-Adapter、低降噪約 0.45 重算衣服。
+4. **驗收**：與基準圖並排逐項比——髮色髮向、服裝款式花紋、配件、
+   鞋襪、手指、腳與髮尾出框、綠幕乾淨；動作真的有換、衣服真的沒換，
+   兩者同時成立才算過。先拿一套（如睡衣夏平躺）驗證流程，
+   通過再批量其餘衣服，不要六套一起賭。
+
+## 14. 2026-12-19 凌晨更新彙整
+
+### 去背工具
+- 綠幕 #00B140 色鍵為主；非綠幕背景用 rembg isnet-anime 直接去背透明補救，不必改綠幕或為背景重抽。細鏈會被吃、裙邊留影要注意。
+- 壓綠幕提示詞：背景詞放最前加重 `(solid green background:1.4), (simple background:1.4)`，負面排除場景，CFG 5.0–7.0。
+
+### 幸運色狼三版（已定案，後續調大小跟 idle 一致）
+- 白天：蹲下背對門口抱女僕裝遮身、裸背有內褲。定案 lucky_final/day #1。
+- 清晨：正面站立睡眼朦朧、淺藍睡衣扣子全開露胸不露點、睡褲穿好。定案 lucky_morning8 #1。成功詞：`(open shirt:1.4), (unbuttoned:1.4), bare chest, bare stomach, navel, sideboob, no bra, hair over chest, covered nipples`；刪 pajama top 與 modest（會把衣服扣回去），加 bare stomach/navel 強迫整排扣子全開，draped over shoulders 披肩鬆垮。重繪強度 0.65–0.75。
+- 夜晚：正面全裸抱衣遮掩露乳溝、雙膝併攏。備選 lucky_final2/night，大小待調。成功詞：`front view, knees together, thighs together, naked, holding clothes, hugging clothes to body, covering chest with clothes, covering crotch with clothes, cleavage, covered nipples, blush, embarrassed`。
+- 三點不漏用角度或衣服遮掩；更衣身上沒衣服，不要層層疊像穿內衣再穿泳裝。
+- 事件要有匯入事件圖才發生，沒匯入不出現；穿隱藏衣櫃服裝不會有訪客。
+
+### 衣櫃挑選定案
+睡衣夏 #2、睡衣冬 #1、現代便服 #1（改名現代便服，之後補符合時代外出服）、祭司 #2、機械工匠 #1、獵人修正版 #2。選項隨服裝換、訪客依服裝說對應台詞，匯入直接讀 zip 不解壓，動作台詞跟圖片一起打包。
+
+### 三視圖
+每種服裝生六組挑，A-pose：`character sheet, multiple views, front view, side view, back view, standing, arms at sides, slight a-pose, full body, simple background, grey background`。定稿再依三視圖換動作（第 13 節流程）。
