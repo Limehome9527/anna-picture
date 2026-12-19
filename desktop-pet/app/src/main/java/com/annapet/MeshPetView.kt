@@ -91,15 +91,19 @@ class MeshPetView(context: Context) : View(context) {
     }
 
     /** 目前圖可見 bbox 在 view 內的四邊邊距 px（貼邊/頭頂計算用）。 */
-    fun visibleInsetsPx(): IntArray {
+    fun visibleInsetsPx(): IntArray = visibleInsetsPx(width, height)
+
+    /** 指定 view 尺寸下的可見 bbox 邊距（v1.2.2 視窗縮至 bbox 用，
+     *  尺寸變更當下 view 尚未 layout 也能先算）。 */
+    fun visibleInsetsPx(vw: Int, vh: Int): IntArray {
         val bmp = bitmap ?: return intArrayOf(0, 0, 0, 0)
-        if (width <= 0 || height <= 0) return intArrayOf(0, 0, 0, 0)
-        val g = displayGeom(width.toFloat(), height.toFloat(), bmp)
+        if (vw <= 0 || vh <= 0) return intArrayOf(0, 0, 0, 0)
+        val g = displayGeom(vw.toFloat(), vh.toFloat(), bmp)
         val bb = alphaBbox(bmp)
         val l = (g[0] + bb[0] * g[2]).toInt()
         val t = (g[1] + bb[1] * g[3]).toInt()
-        val r = (width - (g[0] + bb[2] * g[2])).toInt()
-        val b = (height - (g[1] + bb[3] * g[3])).toInt()
+        val r = (vw - (g[0] + bb[2] * g[2])).toInt()
+        val b = (vh - (g[1] + bb[3] * g[3])).toInt()
         return intArrayOf(l, t, r, b)
     }
 
