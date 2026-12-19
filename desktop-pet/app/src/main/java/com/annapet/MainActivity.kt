@@ -625,9 +625,9 @@ class MainActivity : Activity() {
 
     private fun refreshDialoguePacks() {
         if (!::dialogueSpinner.isInitialized) return
-        dialoguePackNames = listOf("all") + repo.listDialoguePacks()
+        dialoguePackNames = listOf("follow_outfit", "all") + repo.listDialoguePacks()
         dialogueSpinner.adapter = spinnerAdapter(
-            dialoguePackNames.map { if (it == "all") "全部混用" else it })
+            dialoguePackNames.map { when (it) { "follow_outfit" -> "跟隨服裝（專屬台詞）"; "all" -> "全部混用"; else -> it } })
         val sel = dialoguePackNames.indexOf(Prefs.dialoguePack(prefs))
         dialogueSpinner.setSelection(if (sel >= 0) sel else 0)
         dialogueSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {

@@ -19,12 +19,24 @@ data class SpecialAction(
     val frames: List<String> = listOf(image)
 )
 
+data class SequenceDef(
+    val id: String,
+    val trigger: String?,
+    val frames: List<String>,
+    val durationsMs: List<Long>
+)
+
 data class OutfitInfo(
     val name: String,
     val displayName: String,
     val autoTime: String?,          // 例如 "07:00-22:00"，可跨午夜 "22:00-07:00"
     val specialActions: List<SpecialAction>,
-    val builtin: Boolean = false
+    val builtin: Boolean = false,
+    // v1.2.0：表情變體 / 連續幀 / 網格動畫（規格書 v2.4 第10節）
+    val expressions: List<String> = emptyList(),
+    val sequences: Map<String, SequenceDef> = emptyMap(),
+    val staticOnly: Boolean = false,
+    val animationEnabled: Boolean = true
 )
 
 data class DialogueLine(val text: String, val sticker: String?)
@@ -117,6 +129,10 @@ class AssetRepository(private val context: Context) {
         var display = name
         var autoTime: String? = null
         val specials = mutableListOf<SpecialAction>()
+        var expressions = listOf<String>()
+        var sequences = mapOf<String, SequenceDef>()
+        var staticOnly = false
+        var animationEnabled = true
         if (jsonText != null) {
             try {
                 val o = JSONObject(jsonText)
@@ -143,9 +159,40 @@ class AssetRepository(private val context: Context) {
                         )
                     }
                 }
+                expressions = o.optJSONArray("expressions")?.let { arr ->
+                    (0 until arr.length()).map { arr.optString(it) }.filter { it.isNotEmpty() }
+                } ?: emptyList()
+                staticOnly = o.optBoolean("static_only", false)
+                o.optJSONObject("animation")?.let { anim ->
+                    animationEnabled = anim.optBoolean("enabled", true)
+                }
+                o.optJSONObject("sequences")?.let { seqObj ->
+                    val map = mutableMapOf<String, SequenceDef>()
+                    for (id in seqObj.keys()) {
+                        val def = seqObj.optJSONObject(id) ?: continue
+                        val frames = def.optJSONArray("frames")?.let { fa ->
+                            (0 until fa.length()).map { fa.optString(it) }.filter { it.isNotEmpty() }
+                        } ?: emptyList()
+                        if (frames.isEmpty()) continue
+                        val durs = def.optJSONArray("durations_ms")?.let { da ->
+                            (0 until da.length()).map { da.optLong(it, 500L).coerceIn(50L, 5000L) }
+                        } ?: emptyList()
+                        val frameMs = def.optLong("frame_ms", 500L).coerceIn(50L, 5000L)
+                        map[id] = SequenceDef(
+                            id = id,
+                            trigger = def.optString("trigger", "").ifEmpty { null },
+                            frames = frames,
+                            durationsMs = frames.indices.map { durs.getOrElse(it) { frameMs } }
+                        )
+                    }
+                    sequences = map
+                }
             } catch (_: Exception) { /* outfit.json 壞掉就用資料夾名，不崩潰 */ }
         }
-        return OutfitInfo(name, display, autoTime, specials, builtin = assetExists("outfits/$name/outfit.json"))
+        return OutfitInfo(name, display, autoTime, specials,
+            builtin = assetExists("outfits/$name/outfit.json"),
+            expressions = expressions, sequences = sequences,
+            staticOnly = staticOnly, animationEnabled = animationEnabled)
     }
 
     /** 讀某套服裝內的文字檔（outfit.json），優先序 zip > 散檔 > assets。 */
@@ -189,6 +236,13 @@ class AssetRepository(private val context: Context) {
         return assetExists("pet/$imageFile")
     }
 
+    /** 只查該套自己有沒有圖（不 fallback default）：表情/序列缺圖判斷用。 */
+    fun hasOwnPetImage(outfit: String, imageFile: String): Boolean {
+        if (zipHasEntry(File(outfitsPacksDir, "$outfit.zip"), imageFile)) return true
+        if (File(File(outfitsLooseDir, outfit), imageFile).isFile) return true
+        return assetExists("outfits/$outfit/$imageFile")
+    }
+
     /** 刪除匯入的服裝（zip 包+散檔）；內建不可刪。回傳是否刪到東西。 */
     fun deleteImportedOutfit(name: String): Boolean {
         var removed = false
@@ -203,10 +257,12 @@ class AssetRepository(private val context: Context) {
     /** 把一套服裝打包成 zip bytes（匯出用）：九動作+特典+outfit.json，來源 zip>散檔>內建。 */
     fun buildOutfitZip(name: String): ByteArray? {
         val info = outfitInfo(name)
-        val files = linkedSetOf("outfit.json")
+        val files = linkedSetOf("outfit.json", "dialogue.json")
         listOf("idle","walk","sit","stretch","sleep","drag","shy","happy","watch")
             .forEach { files.add("pet_$it.png") }
         info.specialActions.forEach { files.addAll(it.frames) }
+        info.expressions.forEach { files.add("pet_idle_$it.png") }
+        info.sequences.values.forEach { files.addAll(it.frames) }
         val baos = java.io.ByteArrayOutputStream()
         var count = 0
         java.util.zip.ZipOutputStream(baos).use { zos ->
@@ -374,6 +430,29 @@ class AssetRepository(private val context: Context) {
                 else -> merge(readAssetText("dialogue/default.json"))
             }
         }
+        return merged
+    }
+
+    /** 服裝專屬台詞（v1.2.0）：zip/散檔/內建的 dialogue.json，格式同台詞包。
+     *  無專屬台詞回傳空 map，呼叫端退回預設台詞。 */
+    fun loadOutfitDialogue(outfit: String): Map<String, List<DialogueLine>> {
+        val jsonText = readOutfitFileText(outfit, "dialogue.json") ?: return emptyMap()
+        val merged = mutableMapOf<String, MutableList<DialogueLine>>()
+        try {
+            val root = JSONObject(jsonText)
+            val keys = root.keys()
+            while (keys.hasNext()) {
+                val ctx = keys.next()
+                val arr: JSONArray = root.optJSONArray(ctx) ?: continue
+                val list = merged.getOrPut(ctx) { mutableListOf() }
+                for (i in 0 until arr.length()) {
+                    val item = arr.optJSONObject(i) ?: continue
+                    val text = item.optString("text", "")
+                    if (text.isEmpty()) continue
+                    list.add(DialogueLine(text, item.optString("sticker", "").ifEmpty { null }))
+                }
+            }
+        } catch (_: Exception) { return emptyMap() }
         return merged
     }
 

@@ -49,8 +49,10 @@ object Prefs {
     fun setAutoOutfitEnabled(p: SharedPreferences, v: Boolean) =
         p.edit().putBoolean("auto_outfit", v).apply()
 
-    // 台詞包選擇："all" = 全部混用，否則為檔名（不含路徑）
-    fun dialoguePack(p: SharedPreferences): String = p.getString("dialogue_pack", "all") ?: "all"
+    // 台詞包選擇："follow_outfit" = 跟隨服裝專屬台詞（v1.2.0 預設），
+    // "all" = 全部混用，否則為檔名；手動選的優先於服裝專屬
+    fun dialoguePack(p: SharedPreferences): String =
+        p.getString("dialogue_pack", "follow_outfit") ?: "follow_outfit"
     fun setDialoguePack(p: SharedPreferences, v: String) =
         p.edit().putString("dialogue_pack", v).apply()
 

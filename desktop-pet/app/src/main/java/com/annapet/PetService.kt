@@ -72,16 +72,22 @@ class PetService : Service() {
     private val handler = Handler(Looper.getMainLooper())
     private val prefs get() = Prefs.of(this)
 
-    // Views
-    private lateinit var root: FrameLayout
-    private lateinit var petView: ImageView
+    // Views（v1.2.0 雙視窗：本體窗只包角色、對話框獨立窗，座標同步；
+    // 開關框不再擴縮本體窗，解閃爍/拉人/定錨拖不動）
+    private lateinit var root: FrameLayout          // 本體窗 root
+    private lateinit var bubbleRoot: FrameLayout    // 對話框窗 root
+    private lateinit var petView: MeshPetView
     private lateinit var bubble: LinearLayout
     private lateinit var bubbleBox: LinearLayout
     private lateinit var bubbleDrawable: HandDrawnBubbleDrawable
     private lateinit var bubbleText: TextView
     private lateinit var bubbleSticker: ImageView
-    private lateinit var params: WindowManager.LayoutParams
+    private lateinit var params: WindowManager.LayoutParams       // 本體窗
+    private lateinit var bubbleParams: WindowManager.LayoutParams // 對話框窗
     private var viewAttached = false
+    private var bubbleAttached = false
+    private var sequenceToken = 0
+    private var playingSequence = false
 
     // 狀態
     private var dialogue: Map<String, List<DialogueLine>> = emptyMap()
@@ -111,13 +117,10 @@ class PetService : Service() {
     private var anchorLeft = 0
     private var anchorBottom = 0
     private var anchorInit = false
-    private var petOffsetX = 0 // 視窗左緣到角色左緣
+    private var petOffsetX = 0 // v1.2.0 本體窗=角色大小，恆為 0（保留欄位相容舊算法）
     // 通知對話框優先：顯示期間閒置/隨機台詞不得蓋掉通知原文
     private var notificationBubbleUntil = 0L
-    // v1.1.1 擴窗/縮窗 settle：視窗幾何變更時先藏 root，等新尺寸 layout 完成才顯示，
-    // 避免子 view margin 先變、視窗 x/y 後變的中間幀把人拉走再跳回（開框/關框各一次）
-    private var settleToken = 0
-    private var settleRestore: Runnable? = null
+    // v1.2.0 settle-hide 已由雙視窗取代（開關框不動本體窗幾何）
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).roundToInt()
     private fun petWidthPx(): Int = dp(Prefs.petWidthDp(prefs))
@@ -136,7 +139,7 @@ class PetService : Service() {
         repo = AssetRepository(this)
         repo.ensureDirs()
         wm = getSystemService(WindowManager::class.java)
-        dialogue = repo.loadDialogue(Prefs.dialoguePack(prefs))
+        reloadDialogue()
         buildViews()
         startForegroundWithNotification()
         if (!Prefs.hidden(prefs)) attachView()
@@ -148,7 +151,9 @@ class PetService : Service() {
                 .forEach { repo.loadPetBitmap(outfit, it) }
         }.start()
         scheduleInitialTimers()
+        nextBlinkAt = System.currentTimeMillis() + Random.nextLong(1500, 4000)
         handler.post(tickRunnable)
+        handler.post(animRunnable)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -169,7 +174,7 @@ class PetService : Service() {
             }
             ACTION_RELOAD -> {
                 repo.clearCache()
-                dialogue = repo.loadDialogue(Prefs.dialoguePack(prefs))
+                reloadDialogue()
                 applySettings()
                 setActionImage(currentImage, force = true)
             }
@@ -254,20 +259,22 @@ class PetService : Service() {
 
     private fun buildViews() {
         root = FrameLayout(this)
+        bubbleRoot = FrameLayout(this)
 
         bubble = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            visibility = View.GONE
-            // 向量手繪對話框（v1.0.9：尾巴與框同一筆路徑連著下緣畫出，無舊三角形）
-            bubbleDrawable = HandDrawnBubbleDrawable(dp(2).toFloat(), dp(7).toFloat()) // v1.1.0 小尾巴
+            visibility = View.VISIBLE
+            // 向量手繪對話框（尾巴與框同一筆路徑連著下緣畫出，無舊三角形）
+            bubbleDrawable = HandDrawnBubbleDrawable(dp(2).toFloat(), dp(7).toFloat())
             background = bubbleDrawable
-            setPadding(dp(20), dp(14), dp(22), dp(14) + dp(7))
+            // v1.2.0 留白縮至 tight2 預覽比例：表情不貼框、不壓縮，文字系統字
+            setPadding(dp(12), dp(8), dp(13), dp(8) + dp(7))
             setOnClickListener { onBubbleClicked() }
         }
         bubbleSticker = ImageView(this).apply {
             layoutParams = LinearLayout.LayoutParams(dp(48), dp(48)).apply {
-                marginEnd = dp(8)
+                marginEnd = dp(6)
             }
             scaleType = ImageView.ScaleType.FIT_CENTER
             visibility = View.GONE
@@ -280,26 +287,24 @@ class PetService : Service() {
         bubble.addView(bubbleSticker)
         bubble.addView(bubbleText)
 
-        petView = ImageView(this).apply {
-            scaleType = ImageView.ScaleType.FIT_CENTER
-        }
+        petView = MeshPetView(this)
         setupTouch()
 
         bubbleBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            visibility = View.GONE
+            visibility = View.VISIBLE
             addView(bubble, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         }
-        bubble.visibility = View.VISIBLE
-        root.addView(
+        bubbleRoot.addView(
             bubbleBox,
             FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.TOP or Gravity.START // v1.1.0 不與角色強制置中，offset 由錨點算
+                Gravity.TOP or Gravity.START
             )
         )
+        bubbleRoot.visibility = View.GONE
         root.addView(
             petView,
             FrameLayout.LayoutParams(petWidthPx(), petHeightPx(), Gravity.BOTTOM or Gravity.START)
@@ -317,8 +322,19 @@ class PetService : Service() {
             val savedY = Prefs.petY(prefs)
             x = if (savedX >= 0) savedX else screenW() - petWidthPx() - dp(16)
             y = if (savedY >= 0) savedY else screenH() - petHeightPx()
+            windowAnimations = 0
+        }
+        bubbleParams = WindowManager.LayoutParams(
+            1, 1, type,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            windowAnimations = 0
         }
         root.alpha = Prefs.alphaPercent(prefs) / 100f
+        bubbleRoot.alpha = Prefs.alphaPercent(prefs) / 100f
         anchorLeft = params.x
         anchorBottom = params.y + petHeightPx()
         anchorInit = true
@@ -330,119 +346,90 @@ class PetService : Service() {
         try {
             wm.addView(root, params)
             viewAttached = true
+            wm.addView(bubbleRoot, bubbleParams)
+            bubbleAttached = true
             clampPosition()
             updateLayout()
         } catch (_: Exception) {
             viewAttached = false
+            bubbleAttached = false
         }
     }
 
     private fun detachView() {
+        if (bubbleAttached) {
+            try { wm.removeView(bubbleRoot) } catch (_: Exception) { }
+            bubbleAttached = false
+        }
         if (!viewAttached) return
         try { wm.removeView(root) } catch (_: Exception) { }
         viewAttached = false
     }
 
-    /** v1.1.0 以固定錨點重算視窗：框寬變化只改視窗寬與框/人 offset，
-     *  anchorLeft/anchorBottom 不動，框消失人也不跳回。不在此 clamp（避免 insets 變化拉人）。 */
+    /** v1.2.0 雙視窗同步：本體窗只包角色（幾何不因對話框改變），
+     *  對話框窗獨立定位在頭頂上方；拖動/走動時兩窗同幀更新座標。 */
     private fun updateLayout(settleAfterResize: Boolean = false) {
         if (!viewAttached) return
         val petW = petWidthPx()
         val petH = petHeightPx()
-        val bubbleVisible = bubbleBox.visibility != View.GONE
-        var bubbleW = 0
-        var bubbleH = 0
-        if (bubbleVisible) {
-            bubbleBox.measure(
-                View.MeasureSpec.makeMeasureSpec(dp(300), View.MeasureSpec.AT_MOST),
-                View.MeasureSpec.makeMeasureSpec(dp(200), View.MeasureSpec.AT_MOST)
-            )
-            bubbleW = bubbleBox.measuredWidth
-            bubbleH = bubbleBox.measuredHeight + dp(2)
-        }
-        val newW = maxOf(petW, bubbleW)
-        // v1.1.1 對話框貼近頭頂：以目前圖可見上緣（頭頂）為準。
-        // 尾巴尖在 bubble view 底上方 dp(6)（drawable pad），bubbleH 又多 dp(2)，
-        // 舊算法沒算這 dp(8)，實際留空約 32px；新算法留空約 dp(3)（約舊的 1/3）。
-        val bubbleOverlap = if (bubbleVisible) (visibleInsets()[1] + dp(5)).coerceAtLeast(0) else 0
-        val newH = petH + bubbleH - bubbleOverlap
-        petOffsetX = (newW - petW) / 2
-        val bubbleOffsetX = (newW - bubbleW) / 2
-        if (bubbleVisible && bubbleW > 0) {
-            // v1.1.4 尾巴朝向與對齊（萊姆定案）：以螢幕中心判斷，人在左邊尾巴朝右、
-            // 右邊朝左；對齊的是「尾尖」但切齊朝向的反側頭緣——朝右切齊頭左緣、
-            // 朝左切齊頭右緣。每次 layout 依錨點即時判定，跨中線即時翻。
-            // 基部中心往朝向的反方向退 lean 距離。
-            // 頭半寬約 petW*0.081（素材頭部 x 188..313/512、顯示寬為 petW*2/3 換算）。
-            val onRightHalf = anchorLeft + petW / 2 >= screenW() / 2
-            bubbleDrawable.tailOnLeft = onRightHalf // 右半朝左、左半朝右
-            val headHalf = petW * 0.081f
-            val petCenterX = petOffsetX + petW / 2f
-            val lean = dp(7) * HandDrawnBubbleDrawable.TAIL_LEAN // 與 drawable 尾尖偏移一致
-            val tipTargetX = if (onRightHalf) petCenterX + headHalf  // 朝左，切齊頭右緣
-                             else petCenterX - headHalf              // 朝右，切齊頭左緣
-            val baseCx = tipTargetX + if (onRightHalf) lean else -lean
-            // drawable 內 tailCx = pad + (bubbleW-2*pad)*frac，pad=strokeW(dp2)*3=dp6，
-            // 反推 frac 時計入 pad，尾尖才真的切齊頭緣（不差幾 px）
-            val pad = dp(6).toFloat()
-            val frac = ((baseCx - bubbleOffsetX - pad) / (bubbleW - 2 * pad)).coerceIn(0.14f, 0.86f)
-            if (frac != bubbleDrawable.tailCxFraction) {
-                bubbleDrawable.tailCxFraction = frac
-            }
-            bubble.invalidate()
-        }
-        petView.layoutParams = FrameLayout.LayoutParams(
-            petW, petH, Gravity.BOTTOM or Gravity.START
-        ).apply { leftMargin = petOffsetX }
-        bubbleBox.layoutParams = FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.WRAP_CONTENT,
-            FrameLayout.LayoutParams.WRAP_CONTENT,
-            Gravity.TOP or Gravity.START
-        ).apply { leftMargin = bubbleOffsetX }
+        petOffsetX = 0
+        petView.layoutParams = FrameLayout.LayoutParams(petW, petH, Gravity.BOTTOM or Gravity.START)
+        val newGeom = intArrayOf(petW, petH, anchorLeft, anchorBottom - petH)
         val old = intArrayOf(params.width, params.height, params.x, params.y)
-        val newGeom = intArrayOf(newW, newH, anchorLeft - petOffsetX, anchorBottom - newH)
-        val geomChanged = !old.contentEquals(newGeom)
-        // 幾何會變時先藏起來再改 margin/視窗，兩者同幀生效、settle 後才顯示（v1.1.1）
-        val settle = settleAfterResize && geomChanged
-        if (settle) root.visibility = View.INVISIBLE
-        params.width = newW
-        params.height = newH
-        params.x = newGeom[2]
-        params.y = newGeom[3]
-        if (geomChanged) {
+        params.width = newGeom[0]; params.height = newGeom[1]
+        params.x = newGeom[2]; params.y = newGeom[3]
+        if (!old.contentEquals(newGeom)) {
             try { wm.updateViewLayout(root, params) } catch (_: Exception) { }
         }
-        if (settle) scheduleSettleRestore(newW, newH)
+        updateBubbleWindow()
     }
 
-    /** 等 root 以新視窗尺寸完成 layout 後才顯示；逾時保底顯示，快速開關框只認最新一次。 */
-    private fun scheduleSettleRestore(expectW: Int, expectH: Int) {
-        val token = ++settleToken
-        settleRestore?.let { handler.removeCallbacks(it) }
-        // v1.1.2 定錨時間再增加：新尺寸連續穩定 4 幀（約 64ms）才顯示，
-        // 避免視窗幾何剛生效就亮出來造成閃爍；逾時保底 400ms。
-        var stableFrames = 0
-        val restore = object : Runnable {
-            override fun run() {
-                if (token != settleToken) return
-                if (root.width == expectW && root.height == expectH) {
-                    stableFrames++
-                    if (stableFrames >= 4) {
-                        root.visibility = View.VISIBLE
-                        return
-                    }
-                } else {
-                    stableFrames = 0
-                }
-                root.postOnAnimation(this)
+    /** 對話框窗定位：尾尖距頭頂約 dp(3~10)，朝向/切齊規則同 v1.1.4
+     *  （左朝右切頭左緣、右朝左切頭右緣，跨中線即時翻）。 */
+    private fun updateBubbleWindow() {
+        if (!bubbleAttached) return
+        if (bubbleRoot.visibility == View.GONE) {
+            if (bubbleParams.width != 1 || bubbleParams.height != 1) {
+                bubbleParams.width = 1; bubbleParams.height = 1
+                bubbleParams.flags = bubbleParams.flags or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                try { wm.updateViewLayout(bubbleRoot, bubbleParams) } catch (_: Exception) { }
             }
+            return
         }
-        settleRestore = restore
-        root.postOnAnimation(restore)
-        handler.postDelayed({
-            if (token == settleToken && root.visibility != View.VISIBLE)
-                root.visibility = View.VISIBLE
-        }, 400)
+        bubbleParams.flags = bubbleParams.flags and
+            WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+        val petW = petWidthPx(); val petH = petHeightPx()
+        bubbleBox.measure(
+            View.MeasureSpec.makeMeasureSpec(dp(300), View.MeasureSpec.AT_MOST),
+            View.MeasureSpec.makeMeasureSpec(dp(200), View.MeasureSpec.AT_MOST)
+        )
+        val bubbleW = bubbleBox.measuredWidth
+        val bubbleH = bubbleBox.measuredHeight + dp(2)
+        if (bubbleW <= 0 || bubbleH <= 0) return
+        // 框水平置中於角色，夾在螢幕內
+        var bx = anchorLeft + petW / 2 - bubbleW / 2
+        bx = bx.coerceIn(0, maxOf(0, screenW() - bubbleW))
+        // 尾尖在框底上方約 dp(6)，頭頂 = anchorBottom-petH+visibleTop
+        val headTop = anchorBottom - petH + visibleInsets()[1]
+        val by = headTop - bubbleH + dp(5)
+        val onRightHalf = anchorLeft + petW / 2 >= screenW() / 2
+        bubbleDrawable.tailOnLeft = onRightHalf
+        val headHalf = petW * 0.081f
+        val petCenterX = anchorLeft + petW / 2f
+        val lean = dp(7) * HandDrawnBubbleDrawable.TAIL_LEAN
+        val tipTargetX = if (onRightHalf) petCenterX + headHalf else petCenterX - headHalf
+        val baseCx = tipTargetX + if (onRightHalf) lean else -lean
+        val pad = dp(6).toFloat()
+        val frac = ((baseCx - bx - pad) / (bubbleW - 2 * pad)).coerceIn(0.14f, 0.86f)
+        if (frac != bubbleDrawable.tailCxFraction) bubbleDrawable.tailCxFraction = frac
+        bubble.invalidate()
+        val old = intArrayOf(bubbleParams.width, bubbleParams.height, bubbleParams.x, bubbleParams.y)
+        bubbleParams.width = bubbleW; bubbleParams.height = bubbleH
+        bubbleParams.x = bx; bubbleParams.y = by
+        if (!old.contentEquals(intArrayOf(bubbleW, bubbleH, bx, by))) {
+            try { wm.updateViewLayout(bubbleRoot, bubbleParams) } catch (_: Exception) { }
+        }
     }
 
     /** 目前圖不透明像素 bbox 的四邊透明邊距（pet view px）。素材方形畫布有透明邊，
@@ -493,15 +480,14 @@ class PetService : Service() {
         params.y = anchorBottom - params.height
         if (viewAttached) {
             try { wm.updateViewLayout(root, params) } catch (_: Exception) { }
-            // v1.1.3 對話框開著時走動/拖曳跨中線，尾巴朝向即時翻（幾何不變、不 settle）
-            if (bubbleBox.visibility == View.VISIBLE &&
-                (anchorLeft + petWidthPx() / 2 >= screenW() / 2) != bubbleDrawable.tailOnLeft
-            ) updateLayout()
+            // v1.2.0 對話框窗同幀跟隨；跨中線尾巴即時翻
+            if (bubbleRoot.visibility != View.GONE) updateBubbleWindow()
         }
     }
 
     private fun applySettings() {
         root.alpha = Prefs.alphaPercent(prefs) / 100f
+        bubbleRoot.alpha = Prefs.alphaPercent(prefs) / 100f
         updateLayout()
         if (!Prefs.hidden(prefs)) attachView()
     }
@@ -550,6 +536,7 @@ class PetService : Service() {
                     val dy = event.rawY - downRawY
                     if (!moved && (abs(dx) > dp(8) || abs(dy) > dp(8))) {
                         moved = true
+                        sequenceToken++; playingSequence = false
                         handler.removeCallbacks(longPressRunnable)
                         setActionImage("pet_drag.png")
                         hideBubble()
@@ -585,7 +572,7 @@ class PetService : Service() {
         if (petView.width == 0 || petView.height == 0) return true
         // FIT_CENTER：方形素材與方形 view 等比，直接映射；翻面時鏡像 x
         var fx = viewX / petView.width
-        if (petView.scaleX < 0) fx = 1f - fx
+        if (facingLeft) fx = 1f - fx
         val bx = (fx * bmp.width).toInt().coerceIn(0, bmp.width - 1)
         val by = (viewY / petView.height * bmp.height).toInt().coerceIn(0, bmp.height - 1)
         return android.graphics.Color.alpha(bmp.getPixel(bx, by)) > 40
@@ -712,10 +699,18 @@ class PetService : Service() {
         val pool = mutableListOf(
             Candidate("pet_idle.png", 5, Random.nextInt(6, 13)),
             Candidate("pet_sit.png", 3, Random.nextInt(8, 16)),
-            Candidate("pet_stretch.png", 2, 3),
+            Candidate("pet_stretch.png", 2, if (outfit.sequences.values.any { it.trigger == "pet_stretch.png" }) 4 else 3),
             Candidate("pet_sleep.png", 2, Random.nextInt(12, 25)),
             Candidate("pet_watch.png", 2, Random.nextInt(8, 16))
         )
+        // 表情變體（pet_idle_<expr>.png 存在才入池，缺圖跳過）
+        for (expr in outfit.expressions) {
+            if (expr == "closed") continue
+            val img = "pet_idle_$expr.png"
+            if (repo.hasOwnPetImage(outfit.name, img)) {
+                pool.add(Candidate(img, 1, Random.nextInt(4, 8)))
+            }
+        }
         for (special in outfit.specialActions) {
             // 特典圖不存在就跳過，不崩潰（規格要求）
             if (repo.hasPetImage(outfit.name, special.image)) {
@@ -767,7 +762,7 @@ class PetService : Service() {
         }
         walking = true
         facingLeft = walkTargetX < petLeft()
-        petView.scaleX = if (facingLeft) -1f else 1f
+        petView.facingLeft = facingLeft
         setActionImage("pet_walk.png")
         handler.post(walkRunnable)
     }
@@ -787,7 +782,7 @@ class PetService : Service() {
                 movePetTo(walkTargetX, walkBottom)
                 walking = false
                 petView.translationY = 0f
-                petView.scaleX = 1f
+                facingLeft = false; petView.facingLeft = false
                 setActionImage("pet_idle.png")
                 savePosition()
                 nextWalkAt = System.currentTimeMillis() + Random.nextLong(25_000, 60_000)
@@ -874,14 +869,96 @@ class PetService : Service() {
     // ---------- 圖片與對話框 ----------
 
     private fun setActionImage(imageFile: String, force: Boolean = false) {
-        if (!force && imageFile == currentImage && petView.drawable != null) return
+        // 連續幀序列：觸發圖命中 sequences 定義且幀圖齊全時依序播放（缺圖跳過不破圖）
+        if (!playingSequence) {
+            val info = repo.outfitInfo(Prefs.outfit(prefs))
+            val seq = info.sequences.values.firstOrNull { it.trigger == imageFile }
+            if (seq != null && !info.staticOnly &&
+                seq.frames.all { repo.hasOwnPetImage(info.name, it) }) {
+                playSequence(seq)
+                return
+            }
+        }
+        if (!force && imageFile == currentImage && petView.bitmap != null) return
         currentImage = imageFile
-        val bmp = repo.loadPetBitmap(Prefs.outfit(prefs), imageFile)
+        val outfitName = Prefs.outfit(prefs)
+        if (outfitName != lastDialogueOutfit) reloadDialogue()
+        val info = repo.outfitInfo(outfitName)
+        petView.staticOnly = info.staticOnly || !info.animationEnabled
+        petView.actionImage = imageFile
+        petView.closedBitmap = if (repo.hasOwnPetImage(outfitName, "pet_idle_closed.png"))
+            repo.loadPetBitmap(outfitName, "pet_idle_closed.png") else null
+        val bmp = repo.loadPetBitmap(outfitName, imageFile)
         if (bmp != null && bmp !== currentBitmap) {
             currentBitmap = bmp
-            petView.setImageBitmap(bmp)
+            petView.bitmap = bmp
         }
         // 缺圖時保留上一張，不崩潰
+    }
+
+    private fun playSequence(seq: SequenceDef) {
+        val token = ++sequenceToken
+        playingSequence = true
+        var idx = 0
+        val step = object : Runnable {
+            override fun run() {
+                if (token != sequenceToken || dragging || falling) {
+                    playingSequence = false
+                    return
+                }
+                if (idx >= seq.frames.size) {
+                    playingSequence = false
+                    setActionImage("pet_idle.png", force = true)
+                    scheduleNextAction()
+                    return
+                }
+                setActionImage(seq.frames[idx], force = true)
+                val dur = seq.durationsMs.getOrElse(idx) { 500L }
+                idx++
+                handler.postDelayed(this, dur)
+            }
+        }
+        handler.post(step)
+    }
+
+    // 網格動畫迴圈：約30fps，隱藏/靜態套降頻；眨眼隨機排程（開→半閉→閉→半閉→開）
+    private var nextBlinkAt = 0L
+    private var blinkStartAt = 0L
+    private val animRunnable = object : Runnable {
+        override fun run() {
+            val now = System.currentTimeMillis()
+            if (viewAttached && !petView.staticOnly) {
+                if (currentImage == "pet_idle.png" && petView.closedBitmap != null) {
+                    if (blinkStartAt == 0L && now >= nextBlinkAt) blinkStartAt = now
+                    if (blinkStartAt != 0L) {
+                        val el = now - blinkStartAt
+                        petView.blinkPhase = when {
+                            el < 70 -> 0.5f
+                            el < 210 -> 1f
+                            el < 280 -> 0.5f
+                            else -> { blinkStartAt = 0L
+                                nextBlinkAt = now + Random.nextLong(2400, 5600); 0f }
+                        }
+                    }
+                } else petView.blinkPhase = 0f
+                petView.invalidate()
+                handler.postDelayed(this, 33)
+            } else {
+                handler.postDelayed(this, 250)
+            }
+        }
+    }
+
+    private var lastDialogueOutfit: String? = null
+    /** 台詞載入（v1.2.0）：選「跟隨服裝」時用目前服裝 dialogue.json，
+     *  無專屬退回預設；手動選台詞包時手動優先，不受換裝影響。 */
+    private fun reloadDialogue() {
+        val selection = Prefs.dialoguePack(prefs)
+        lastDialogueOutfit = Prefs.outfit(prefs)
+        dialogue = if (selection == "follow_outfit") {
+            repo.loadOutfitDialogue(Prefs.outfit(prefs))
+                .ifEmpty { repo.loadDialogue("default") }
+        } else repo.loadDialogue(selection)
     }
 
     private fun speak(context: String): DialogueLine? {
@@ -914,10 +991,11 @@ class PetService : Service() {
         // 在右側尾巴朝左（尾尖切齊頭右緣）。tailOnLeft=true 代表尾巴朝左。
         bubbleDrawable.tailOnLeft = petLeft() + petWidthPx() / 2 >= screenW() / 2
         bubble.invalidate()
-        // 先以 INVISIBLE 量測並擴窗，再顯示（v1.0.9 防點擊閃移：不在舊小窗先畫一幀）
-        bubbleBox.visibility = View.INVISIBLE
-        updateLayout(settleAfterResize = true)
-        bubbleBox.visibility = View.VISIBLE
+        // v1.2.0 對話框獨立窗：先量測定位再顯示，本體窗幾何不動、不閃不拉人
+        bubbleRoot.visibility = View.INVISIBLE
+        updateBubbleWindow()
+        bubbleRoot.visibility = View.VISIBLE
+        updateBubbleWindow()
         if (isNotification) notificationBubbleUntil =
             System.currentTimeMillis() + seconds * 1000L
         handler.removeCallbacks(hideBubbleRunnable)
@@ -927,12 +1005,12 @@ class PetService : Service() {
     private val hideBubbleRunnable = Runnable { hideBubble() }
 
     private fun hideBubble() {
-        if (bubbleBox.visibility != View.VISIBLE) return
+        if (bubbleRoot.visibility != View.VISIBLE) return
         notificationBubbleUntil = 0L
-        bubbleBox.visibility = View.GONE
+        bubbleRoot.visibility = View.GONE
         bubblePendingIntent = null
         bubblePackage = null
-        updateLayout(settleAfterResize = true)
+        updateBubbleWindow() // 縮成 1x1 不可觸摸，本體窗不動
     }
 
     private fun onBubbleClicked() {
