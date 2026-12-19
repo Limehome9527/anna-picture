@@ -36,7 +36,10 @@ data class OutfitInfo(
     val expressions: List<String> = emptyList(),
     val sequences: Map<String, SequenceDef> = emptyMap(),
     val staticOnly: Boolean = false,
-    val animationEnabled: Boolean = true
+    val animationEnabled: Boolean = true,
+    // v1.2.1 顯示大小：outfit.json "scale" 整套倍率、"action_scales":{"sit":0.9} 單動作覆寫
+    val displayScale: Float = 1f,
+    val actionScales: Map<String, Float> = emptyMap()
 )
 
 data class DialogueLine(val text: String, val sticker: String?)
@@ -60,6 +63,8 @@ data class CharacterInfo(val name: String, val species: String, val personality:
  * zip 直接讀取不解壓：需要哪張圖才解碼哪個條目，Bitmap 走 LRU 快取。
  */
 class AssetRepository(private val context: Context) {
+
+    companion object { val BUILTIN_OUTFITS = setOf("default", "maid") }
 
     val externalRoot: File = context.getExternalFilesDir(null) ?: context.filesDir
 
@@ -133,6 +138,8 @@ class AssetRepository(private val context: Context) {
         var sequences = mapOf<String, SequenceDef>()
         var staticOnly = false
         var animationEnabled = true
+        var displayScale = 1f
+        var actionScales = mapOf<String, Float>()
         if (jsonText != null) {
             try {
                 val o = JSONObject(jsonText)
@@ -163,6 +170,13 @@ class AssetRepository(private val context: Context) {
                     (0 until arr.length()).map { arr.optString(it) }.filter { it.isNotEmpty() }
                 } ?: emptyList()
                 staticOnly = o.optBoolean("static_only", false)
+                displayScale = o.optDouble("scale", 1.0).toFloat().coerceIn(0.3f, 3f)
+                o.optJSONObject("action_scales")?.let { sc ->
+                    val map = mutableMapOf<String, Float>()
+                    for (k in sc.keys()) map[k] =
+                        sc.optDouble(k, 1.0).toFloat().coerceIn(0.3f, 3f)
+                    actionScales = map
+                }
                 o.optJSONObject("animation")?.let { anim ->
                     animationEnabled = anim.optBoolean("enabled", true)
                 }
@@ -190,9 +204,11 @@ class AssetRepository(private val context: Context) {
             } catch (_: Exception) { /* outfit.json 壞掉就用資料夾名，不崩潰 */ }
         }
         return OutfitInfo(name, display, autoTime, specials,
-            builtin = assetExists("outfits/$name/outfit.json"),
+            // v1.2.1：內建只認素體+女僕裝；其他套（含同名匯入包）永遠可刪
+            builtin = name in BUILTIN_OUTFITS && assetExists("outfits/$name/outfit.json"),
             expressions = expressions, sequences = sequences,
-            staticOnly = staticOnly, animationEnabled = animationEnabled)
+            staticOnly = staticOnly, animationEnabled = animationEnabled,
+            displayScale = displayScale, actionScales = actionScales)
     }
 
     /** 讀某套服裝內的文字檔（outfit.json），優先序 zip > 散檔 > assets。 */

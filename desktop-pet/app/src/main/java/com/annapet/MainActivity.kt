@@ -251,8 +251,25 @@ class MainActivity : Activity() {
             addView(labeledSpinner("主題色（10 色）", THEME_NAMES, Prefs.themeIndex(prefs)) { idx ->
                 if (idx != Prefs.themeIndex(prefs)) { Prefs.setThemeIndex(prefs, idx); recreate() }
             })
-            addView(labeledSpinner("角色大小", listOf("小", "中", "大"), Prefs.sizeIndex(prefs)) { idx ->
-                Prefs.setSizeIndex(prefs, idx); sendPetAction(PetService.ACTION_REFRESH)
+            val sizeLabel = TextView(this@MainActivity).apply {
+                text = "角色大小：${Prefs.sizeDp(prefs)}dp"; textSize = 16f }
+            addView(sizeLabel)
+            addView(SeekBar(this@MainActivity).apply {
+                // v1.2.1 連續滑桿：80~320dp，舊最大 200dp 在中間，往上放大看表情
+                max = Prefs.SIZE_MAX_DP - Prefs.SIZE_MIN_DP
+                progress = Prefs.sizeDp(prefs) - Prefs.SIZE_MIN_DP
+                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(b: SeekBar?, v: Int, fromUser: Boolean) {
+                        if (fromUser) {
+                            val dpv = v + Prefs.SIZE_MIN_DP
+                            Prefs.setSizeDp(prefs, dpv)
+                            sizeLabel.text = "角色大小：${dpv}dp"
+                            sendPetAction(PetService.ACTION_REFRESH)
+                        }
+                    }
+                    override fun onStartTrackingTouch(b: SeekBar?) {}
+                    override fun onStopTrackingTouch(b: SeekBar?) {}
+                })
             })
             addView(TextView(this@MainActivity).apply { text = "透明度"; textSize = 16f })
             addView(SeekBar(this@MainActivity).apply {

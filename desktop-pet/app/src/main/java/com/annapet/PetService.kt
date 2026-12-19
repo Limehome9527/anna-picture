@@ -138,6 +138,9 @@ class PetService : Service() {
         }
         repo = AssetRepository(this)
         repo.ensureDirs()
+        // v1.2.1：穿著中的服裝不存在（如黃色改匯入包後未匯入）就回預設，不卡住
+        if (repo.listOutfits().none { it.name == Prefs.outfit(prefs) })
+            Prefs.setOutfit(prefs, "default", manual = false)
         wm = getSystemService(WindowManager::class.java)
         reloadDialogue()
         buildViews()
@@ -435,22 +438,10 @@ class PetService : Service() {
     /** 目前圖不透明像素 bbox 的四邊透明邊距（pet view px）。素材方形畫布有透明邊，
      *  邊界以「看得見的角色」為準，透明邊可出螢幕，角色才能真正貼邊（v1.0.9）。 */
     private fun visibleInsets(): IntArray {
-        val bmp = currentBitmap ?: return intArrayOf(0, 0, 0, 0)
-        if (bmp === insetsBitmap) return insetsCache
-        val w = bmp.width; val h = bmp.height
-        val px = IntArray(w * h); bmp.getPixels(px, 0, w, 0, 0, w, h)
-        var minX = w; var minY = h; var maxX = -1; var maxY = -1
-        for (y in 0 until h) for (x in 0 until w) {
-            if (android.graphics.Color.alpha(px[y * w + x]) > 40) {
-                if (x < minX) minX = x; if (x > maxX) maxX = x
-                if (y < minY) minY = y; if (y > maxY) maxY = y
-            }
-        }
-        insetsCache = if (maxX < 0) intArrayOf(0, 0, 0, 0) else intArrayOf(
-            minX * petWidthPx() / w, minY * petHeightPx() / h,
-            (w - 1 - maxX) * petWidthPx() / w, (h - 1 - maxY) * petHeightPx() / h)
-        insetsBitmap = bmp
-        return insetsCache
+        // v1.2.1：以 MeshPetView 正規化後實際顯示幾何為準
+        if (petView.bitmap != null && petView.bitmap === currentBitmap && petView.width > 0)
+            return petView.visibleInsetsPx()
+        return intArrayOf(0, 0, 0, 0)
     }
 
     private fun floorBottom(): Int = screenH() + visibleInsets()[3]
@@ -570,11 +561,11 @@ class PetService : Service() {
     private fun isOpaqueAt(viewX: Float, viewY: Float): Boolean {
         val bmp = currentBitmap ?: return true
         if (petView.width == 0 || petView.height == 0) return true
-        // FIT_CENTER：方形素材與方形 view 等比，直接映射；翻面時鏡像 x
-        var fx = viewX / petView.width
-        if (facingLeft) fx = 1f - fx
-        val bx = (fx * bmp.width).toInt().coerceIn(0, bmp.width - 1)
-        val by = (viewY / petView.height * bmp.height).toInt().coerceIn(0, bmp.height - 1)
+        // v1.2.1 映射含 bbox 正規化幾何與鏡像
+        val frac = petView.fractionAt(viewX, viewY) ?: return true
+        if (frac[0] < 0f || frac[0] >= 1f || frac[1] < 0f || frac[1] >= 1f) return false
+        val bx = (frac[0] * bmp.width).toInt().coerceIn(0, bmp.width - 1)
+        val by = (frac[1] * bmp.height).toInt().coerceIn(0, bmp.height - 1)
         return android.graphics.Color.alpha(bmp.getPixel(bx, by)) > 40
     }
 
@@ -762,13 +753,13 @@ class PetService : Service() {
         }
         walking = true
         facingLeft = walkTargetX < petLeft()
-        petView.facingLeft = facingLeft
+        // v1.2.1 朝向修正：原圖臉朝左，向左走不翻、向右走才鏡像（舊版反了變倒退跳）
+        petView.mirrored = !facingLeft
         setActionImage("pet_walk.png")
         handler.post(walkRunnable)
     }
 
     private val walkRunnable = object : Runnable {
-        private var phase = 0.0
         override fun run() {
             if (!walking || dragging || falling) {
                 walking = false
@@ -782,7 +773,7 @@ class PetService : Service() {
                 movePetTo(walkTargetX, walkBottom)
                 walking = false
                 petView.translationY = 0f
-                facingLeft = false; petView.facingLeft = false
+                facingLeft = false; petView.mirrored = false
                 setActionImage("pet_idle.png")
                 savePosition()
                 nextWalkAt = System.currentTimeMillis() + Random.nextLong(25_000, 60_000)
@@ -790,9 +781,8 @@ class PetService : Service() {
                 return
             }
             movePetTo(left + if (diff > 0) step else -step, walkBottom)
-            // 單張走路圖用輕微上下晃動模擬步伐
-            phase += 0.55
-            petView.translationY = (-abs(kotlin.math.sin(phase)) * dp(4)).toFloat()
+            // v1.2.1 不再上下彈跳（像跳）；步伐感交給 MeshPetView 身體輕晃+頭髮拖尾
+            petView.translationY = 0f
             handler.postDelayed(this, 33)
         }
     }
@@ -885,6 +875,8 @@ class PetService : Service() {
         if (outfitName != lastDialogueOutfit) reloadDialogue()
         val info = repo.outfitInfo(outfitName)
         petView.staticOnly = info.staticOnly || !info.animationEnabled
+        petView.outfitScale = info.displayScale
+        petView.actionScales = info.actionScales
         petView.actionImage = imageFile
         petView.closedBitmap = if (repo.hasOwnPetImage(outfitName, "pet_idle_closed.png"))
             repo.loadPetBitmap(outfitName, "pet_idle_closed.png") else null

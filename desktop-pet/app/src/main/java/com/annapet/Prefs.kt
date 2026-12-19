@@ -10,16 +10,23 @@ object Prefs {
     fun of(context: Context): SharedPreferences =
         context.getSharedPreferences(NAME, Context.MODE_PRIVATE)
 
-    // 角色大小：0=小 1=中 2=大
-    fun sizeIndex(p: SharedPreferences) = p.getInt("size_index", 1)
-    fun setSizeIndex(p: SharedPreferences, v: Int) = p.edit().putInt("size_index", v).apply()
-
-    /** 角色寬度 dp；高度固定為寬度 * 1.5（素材 512x768） */
-    fun petWidthDp(p: SharedPreferences): Int = when (sizeIndex(p)) {
-        0 -> 110
-        2 -> 200
-        else -> 150
+    // 角色大小 v1.2.1：連續滑桿 dp。舊三段（小110/中150/大200）遷移不跳大小，
+    // 舊「大」200dp 成為滑桿中間值，往上可放大到 320dp 看表情細節，往下縮到 80dp。
+    const val SIZE_MIN_DP = 80
+    const val SIZE_MAX_DP = 320
+    fun sizeDp(p: SharedPreferences): Int {
+        if (!p.contains("size_dp")) {
+            val migrated = when (p.getInt("size_index", 1)) { 0 -> 110; 2 -> 200; else -> 150 }
+            p.edit().putInt("size_dp", migrated).apply()
+            return migrated
+        }
+        return p.getInt("size_dp", 150).coerceIn(SIZE_MIN_DP, SIZE_MAX_DP)
     }
+    fun setSizeDp(p: SharedPreferences, v: Int) =
+        p.edit().putInt("size_dp", v.coerceIn(SIZE_MIN_DP, SIZE_MAX_DP)).apply()
+
+    /** 角色寬度 dp（本體窗為方形，高度=寬度） */
+    fun petWidthDp(p: SharedPreferences): Int = sizeDp(p)
 
     fun alphaPercent(p: SharedPreferences) = p.getInt("alpha_percent", 100).coerceIn(30, 100)
     fun setAlphaPercent(p: SharedPreferences, v: Int) =
