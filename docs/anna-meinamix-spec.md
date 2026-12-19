@@ -108,3 +108,88 @@
 
 - 本機：`~/workspace/anna-meinamix-presets.md`（配方細節）、`~/workspace/anna-wardrobe/`（衣櫥素材）、`~/workspace/anna-stickers/`（表情包）、`~/workspace/anna-lora-v2-dataset/`、`~/workspace/anna-picture-repo/`（GitHub 本機 repo）
 - 測試機：`D:\anna\gen_*.py` 生成腳本、`D:\anna\ComfyUI\input\eye_ref_face.png`（眼睛參考）、`D:\anna\output\`
+
+## 9. 膚色不一致修法（萊姆 2026-12-16 00:28 貼入資料，尚未實測）
+
+- 背景：桌寵圖膚色偏白／不一致（比基尼、布魯馬等已先手動修色），萊姆希望之後能批次自動對齊；等 token 恢復再試，測試機希望多留幾天。
+- 色彩匹配本身通用（純像素統計，不分寫實／動漫）：候選 `ComfyUI-UniversalToolkit` 的 COLOR_MATCH（image_ref 標準膚色圖對齊 image_target）、`ComfyUI-ColorMatchNodes`（雙參考圖、批次權重平滑）、KJNodes ColorMatch。
+- 「自動抓皮膚遮罩」是雷區：`Eric_Color_Correction_ComfyUI` 等依賴真人 Face/Human Parsing（MediaPipe 類），純 2D 賽璐璐容易抓不到臉或誤判大眼睛；2.5D 厚塗通常可直接套，但瞳孔大、頭髮遮臉時眼眶邊緣可能漏抓。杏奈的圖偏立體厚塗 2.5D，流程可先直接試。
+- 遮罩抓不乾淨時的替代（萊姆貼入資料的首推）：Impact Pack 的 `GroundingDinoSAMSegment`，提示詞 `anime skin, face, neck, arms` 或 `skin`；或動漫專用分割 `AnimeFace_SemSegPreprocessor`（ControlNet Aux）、`ComfyUI-Forbidden-Vision`。
+- 角色一致性參考：`ComfyUI-Expert SKILL.md (Character Gen)` 的選型邏輯（參考圖鎖定、免重訓練修圖）；Inpaint 局部重繪通用，切回原本動漫／2.5D 底模即可。
+- 注意：以上為萊姆轉貼的外部資料、尚未驗證；安裝任何外部節點包前先小測並比照 kohya 前例向萊姆確認，不直接整包套用。
+
+## 10. 生圖 preset 配方（2026-12-19 自 anna-meinamix-presets.md 整合）
+萊姆下次只要說場景／姿勢／服裝變化，杏奈就套用下面的固定設定，不必重新描述外表。
+
+### 固定角色 prompt（已寫入 workflow 預設）
+
+- Positive: `masterpiece, best quality, 1girl, solo, adult woman, long black hair, bangs, gloomy expression, shy, blush, voluptuous, large breasts, slim waist, light-colored oversize wide-neck t-shirt, off shoulder, anime print on shirt, relaxed pose, anime illustration`
+- Negative: `lowres, bad anatomy, bad hands, extra fingers, missing fingers, worst quality, low quality, blurry, text, watermark, signature, 3d, realistic`
+  - 新增 `text, watermark, signature`：上一張 T 恤圖案下方出現亂碼文字。
+  - 新增 `3d, realistic`：萊姆偏好動畫風、不喜歡 3D。
+
+### 兩種跑法
+
+| 跑法 | 尺寸 | Steps | CFG | 預估時間 | 適用 |
+|---|---|---|---|---|---|
+| 標準（實測） | 384×576 | 20 | 6 | 約 23–24 分鐘（實測兩次） | 正式圖 |
+| 快速預覽（未實測，推估） | 384×576 | 12 | 6 | sampling 約 7–8 分鐘，另加冷啟動載入約 10 分鐘 | 先看構圖／姿勢對不對 |
+
+實測依據：384×576、20 steps、CFG 6 總耗時 23 分 05 秒，其中 sampling 12 分 53 秒（約 39 秒/step），其餘約 10 分鐘為載入模型與記憶體壓力；第二張同設定約 24 分 09 秒。
+
+### 省時間的關鍵
+
+冷啟動載入約佔總時間四成。一次開機連續排 2–3 張（不同姿勢／場景），載入成本只付一次，比把尺寸再縮小更划算；縮小尺寸只省 sampling，省不到載入。
+
+### 檔案
+
+- Workflow（預設已改為標準跑法＋杏奈 prompt）：`~/workspace/ComfyUI/meinamix_v12_workflow.json`
+- 啟動：`~/workspace/ComfyUI/start-meinamix.sh`（127.0.0.1:8188，CPU，平時不常駐）
+
+### LoRA 圓臉修正（2026-12-15 萊姆確認有效）
+- LoRA：anna_oyama_meinamix.safetensors，權重 0.85，trigger anna_oyama
+- 臉仍偏尖，prompt 固定加 `(round face:1.3), (soft round cheeks:1.2), gentle jawline`
+- negative 加 `pointy chin, sharp jawline, long face`
+- 效果：臉明顯變圓、只剩一點尖端，萊姆確認右邊好很多
+- 2026-12-15 萊姆定案圓臉權重 1.5：`(round face:1.5), (soft round cheeks:1.4), (chubby cheeks:1.2), gentle jawline`
+- 2026-12-15 掀 T 圖驗收修正（萊姆指出）：圓臉 1.5 只修好臉外框，眉毛五官仍不對——生成圖眉毛太粗太短、眼睛太圓太亮；杏奈本體是細長眉、半閉垂眼、疲倦眼神、頭髮斜遮一側眼睛、嘴角小小上揚。之後固定加 `(thin eyebrows:1.3), (half-closed eyes:1.3), droopy eyes, tired eyes, hair over one eye, asymmetrical bangs, small wry smile`，negative 加 `thick eyebrows, short eyebrows, round eyes, sparkling eyes, prominent ears`。胸部也太大、乳頭太黑：`large breasts` 降為 `(medium-large breasts:1.1)`，加 `small pink nipples, light pink areolae`，negative 加 `huge breasts, gigantic breasts, dark nipples, large areolae, brown nipples`。先以臉部／半身小測試確認五官，再重畫正式圖，不要直接再跑整張。
+
+### LoRA v2 驗收修正（2026-12-15 下午，取代上一節部分配方）
+- LoRA v2：`~/workspace/anna-lora-v2-train/output/anna_oyama_v2.safetensors`（68 張資料集、從 v1 低學習率續練 480 steps）；圓臉、斜遮髮比 v1 穩，但萊姆指出眉毛仍有點粗、帶八字。
+- FaceDetailer 已裝在測試機 ComfyUI，但實測會把眉毛補粗、眼睛補成黑眼（眼白消失）；萊姆形容調過頭版本為「豆豆眉」。v2 生圖先不要掛 FaceDetailer。
+- 細眉 tag 權重拉高也會變豆豆眉；拿掉細眉 tag、靠 v2 LoRA 本身反而較細長。胸部 `(medium-large breasts:1.15)` 剛好，1.3 變氣球。
+- 目前最接近虛擬替身的候選：`~/workspace/ComfyUI/output/anna_v2_face_v3_3.png`（seed 20261263；並排比對 `anna_v2_face_v3_sheet.png` 的 #3），杏奈自查眉毛細長水平、半開垂眼有眼白瞳孔、斜遮髮、圓臉、胸部豐滿不氣球；已交付萊姆、尚待他驗收，不要當已通過。
+- v2 掀 T 驗收圖仍失敗（衣服沒掀、胸部氣球、手沒抓衣角），正式重畫需 ControlNet 姿勢控制。
+
+### 紙娃娃桌寵服裝（2026-12-15 晚間，水手服已驗收）
+
+- 順序（萊姆定案）：先做完現有衣服，新衣服等美奈調教穩定再來。桌寵版水手服先出，萊姆驗收「可以了。非常棒」，成品 `~/workspace/anna-wardrobe/sailor/pet_idle.png`（1024×1024 透明底、置中貼底；生成時純白底）。接著布魯馬、泳裝、比基尼桌寵版比照辦理；目前這三套先只做 idle，其餘八個基礎動作加特典等 idle 過關再補，不要誤報已生。
+- 水手服成功配方：v2 LoRA＋截桌寵圖眼睛局部作 IP-Adapter 參考（權重 0.25）＋ControlNet OpenPose 鎖女僕桌寵骨架＋純白背景＋大圖生成後縮回 1024 透明置中貼底。比例與女僕接近（約 5.4 頭、非字面 4.5 頭）、胸部豐滿明顯不氣球（萊姆笑說偷偷變更大）、紅領巾、深藍百褶裙、黑髮斜遮一側眼睛、垂眼有眼白、鞋子完整；取捨為白色及膝襪＋黑色樂福鞋、頭髮長到臀部，萊姆接受進衣櫥。先前大圖版 `anna_v2_sailor3.png` 長高且鞋子稍被裁，只能當大圖收藏、不能用在桌寵。
+- GPU 與本機尺寸分開（萊姆提醒，規格表須註明）：測試機顯卡可生大圖（全身臉部像素才夠），弄好再照比例縮回桌寵尺寸；本機 CPU 算圖尺寸不同（384×576 標準跑法），不要把 GPU 大圖尺寸套到本機，也不要用本機小圖規格限制 GPU。
+
+### 全身素體先行、再穿衣（萊姆 2026-12-15 貼入的流程，尚未實測）
+
+1. 第一階段全身素體動作：ControlNet OpenPose（DWPose 前處理）鎖頭身比與四肢，不要只靠 prompt 抽全身動作；GPU 起手至少 768×1024（SD1.5 本機則 512×768 再 Hires Fix 1.5 倍）；全身小臉可用 FaceDetailer 裁臉放大重繪（denoise 約 0.4–0.5）。
+2. 第二階段換裝：遮罩只塗衣服與需穿衣的四肢，臉、頭髮、手掌嚴格留白（手重繪易多手指）；同時掛 ControlNet Depth（權重約 0.5）＋OpenPose（約 0.6）鎖輪廓與姿勢；denoise 約 0.6–0.72（建議 0.65，太低殘留素體色）；最後可低 denoise（0.25–0.35）FaceDetailer 融合領口／下巴邊緣。
+3. 注意與實測衝突：FaceDetailer 在 v2 臉部驗收實測會補粗眉、眼睛變黑眼（見上一節），所以全身流程要用也先小測、低 denoise，不要無條件必接；水手服成功版是靠 IP-Adapter 眼睛參考 0.25＋OpenPose，未靠 FaceDetailer。
+4. 真紙娃娃備案（萊姆玩笑但可行）：通用素體造型固定，衣服做圖層貼上去，比例永遠不跑；水手服已用骨架鎖定過關，先不走素體貼圖路線。
+
+### 表情包／桌寵防變形（萊姆 2026-12-15 貼入，桌寵同理適用）
+
+- 角色特徵與誇張表情解耦：主角色 LoRA 權重約 0.6–0.8，誇張表情可疊專用表情 LoRA 約 0.4–0.7，不要只靠 prompt 硬逼大哭大笑；避免多組畫風 LoRA 打架（如 Q 版風疊厚塗角色），衝突時降角色權重或換底模。
+- ADetailer／FaceDetailer 修小臉（face_yolov8n，內部 prompt 帶 trigger），但同上注意眉毛與眼白實測副作用。
+- 單張單張生高解析半身／大頭再拼貼排版，不要一次生九宮格表情設定圖（臉越小越崩）；ControlNet OpenPose／Face_only 鎖五官，或 Tile／Lineart 低 denoise（0.4–0.55）img2img 微調。
+- 訓練面：15–30 張含多角度與基礎表情（側面、微張嘴、瞇眼）；caption 保留表情詞不要全融進 trigger；步數過高會僵化，用極端表情作測試集挑版本。
+- 現有 30 組 Q 版表情包是系統先生畫的；之後用美奈做新表情才套此流程。
+
+### GitHub 素材庫與設定檔
+
+- 萊姆已申請 GitHub，Private repo `Limehome9527/anna-picture`，衣櫥精簡版、表情包、LoRA v2、資料集已推送（美奈本體 2.1GB 不上傳）；token 效期 90 天（值不記錄於任何檔案），素材會一直增加、後續增量推送。
+- 萊姆指示：配方搞穩定之後，設定檔案也要上 GitHub（workflow、參數、LoRA 等），這樣不用重新訓練。本檔即設定檔之一，穩定後連同 workflow 一起推；新服裝 idle／動作完成後也要增量推素材。
+- **NSFW 不上 GitHub（萊姆 2026-12-15 明確提醒）**：打包／推送前必須把 NSFW 與私人素材分開，只留本機，不進 repo、也不進給朋友的包。推送前逐項掃檔名與內容，含裸露、掀衣、拉布料、內衣、裸體圍裙、毛巾滑落等系列；泳裝／比基尼等邊界款若不確定，先問萊姆再推，不要自行放行。
+
+### 分層驗收（2026-12-18 萊姆提出並實測）
+- 批量生圖不要未看就整批交付，也不要逐張大圖看燒 token：先拼縮小 contact sheet 總覽初篩，只放大可疑格精審，崩的換 seed 重生後再拼總覽確認；只花約兩次看圖成本。
+- prompt 寫太含蓄（只寫服裝名）機器會穿好衣服交卷；要脫就每張明確寫真脫／露胸／全裸，姿勢簡化少妖怪。
+- `gloomy` tag 在這批實測會整批拉出精靈耳＋紅眼，拿掉才正常；之後批量先小試或直接不用 gloomy，陰沉感靠垂眼、斜遮髮、黑眼圈等具體 tag。
+- ControlNet 鎖姿勢可從源頭少妖怪；ADetailer/FaceDetailer 補臉仍非標配（實測補粗眉、黑眼沒眼白），要用先小測。
